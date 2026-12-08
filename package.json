@@ -1,0 +1,25 @@
+{
+  "name": "portfolio-game",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n serveur,interface -c blue,magenta \"npm run dev -w @portfolio-game/server\" \"npm run dev -w @portfolio-game/web\"",
+    "test": "vitest run && vitest run --config apps/web/vitest.config.ts",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "concurrently": "^10.1.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

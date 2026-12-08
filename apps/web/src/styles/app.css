@@ -1,0 +1,72 @@
+/*
+ * Global styles on top of the tokens. No colour is written here: everything derives from tokens.css.
+ */
+@import "./tokens.css";
+
+/* Charter sizes (42px buttons, 38px fields) apply with a mouse; touch screens and phones keep 44px targets. */
+@custom-variant desk (@media (min-width: 640px) and (pointer: fine));
+
+@layer base {
+  :root {
+    /* The canvas charts read these from script; declaring them here keeps every token in the stylesheet. */
+    --chart-up: var(--color-up);
+    --chart-down: var(--color-down);
+    --chart-ink: var(--color-ink);
+    --chart-ink-2: var(--color-ink-2);
+    --chart-line: var(--color-line);
+    --chart-card: var(--color-card);
+    --chart-raised: var(--color-raised);
+    --chart-accent-soft: var(--color-accent-soft);
+    --chart-player: var(--color-series-player);
+    --chart-bot: var(--color-series-bot);
+    accent-color: var(--color-accent-soft);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100dvh;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  button:not(:disabled),
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+
+  ::placeholder {
+    color: var(--color-ink-2);
+    opacity: 1;
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  dialog::backdrop {
+    background: color-mix(in srgb, var(--color-page) 72%, transparent);
+  }
+}
+
+/* Visible focus on a segmented option whose radio input is visually hidden. Inset: the group clips its corners. */
+@utility focus-ring-inset {
+  outline: 2px solid var(--color-accent-soft);
+  outline-offset: -2px;
+}

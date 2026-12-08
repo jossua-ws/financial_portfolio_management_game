@@ -1,0 +1,71 @@
+/**
+ * Routes. The development sample mounts the same screens under /dev with a local backend; it is
+ * loaded on demand and left out of the production build.
+ */
+import { Suspense, lazy } from "react";
+import { BrowserRouter, Outlet, Route, Routes } from "react-router";
+import { AppShell } from "./components/AppShell.tsx";
+import { AppProviders, realEnv } from "./lib/env.tsx";
+import { HomePage } from "./pages/Home.tsx";
+import { NotFoundPage } from "./pages/NotFound.tsx";
+import { ResultPage } from "./pages/Result.tsx";
+import { WalletPage } from "./pages/Wallet.tsx";
+
+// The game screen carries the chart library: it is fetched when a game is opened, not with the home screen.
+const GamePage = lazy(() => import("./pages/Game.tsx").then((module) => ({ default: module.GamePage })));
+
+const DevRoot = import.meta.env.DEV ? lazy(() => import("./dev/DevRoot.tsx")) : null;
+
+function RealRoot() {
+  return (
+    <AppProviders env={realEnv}>
+      <Outlet />
+    </AppProviders>
+  );
+}
+
+/** The four screens, relative to whichever root mounts them. */
+function screens() {
+  return (
+    <>
+      <Route element={<AppShell />}>
+        <Route index element={<HomePage />} />
+        <Route path="porte-monnaie" element={<WalletPage />} />
+        <Route path="partie/:sessionId/resultat" element={<ResultPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+      <Route
+        path="partie/:sessionId"
+        element={
+          <Suspense fallback={<p className="sr-only">Chargement de la partie</p>}>
+            <GamePage />
+          </Suspense>
+        }
+      />
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        {DevRoot ? (
+          <Route
+            path="/dev"
+            element={
+              <Suspense fallback={null}>
+                <DevRoot />
+              </Suspense>
+            }
+          >
+            {screens()}
+          </Route>
+        ) : null}
+        <Route path="/" element={<RealRoot />}>
+          {screens()}
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  );
+}

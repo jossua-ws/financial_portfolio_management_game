@@ -1,0 +1,99 @@
+/*
+ * Design tokens of charter A, "Salle de marché". Source of truth: DESIGN.md.
+ * Components use these names only (bg-card, text-ink-2, border-line...), never a raw colour.
+ */
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+@theme {
+  --color-page: #020617;
+  --color-card: #0e1223;
+  --color-raised: #1a1e2f;
+  --color-line: #334155;
+
+  --color-ink: #f8fafc;
+  --color-ink-2: #94a3b8;
+
+  --color-accent: #2563eb;
+  --color-on-accent: #ffffff;
+  --color-accent-soft: #60a5fa;
+
+  /* Direction of a price or of a gain. Always paired with a sign and an arrow. */
+  --color-up: #26a69a;
+  --color-down: #ef5350;
+
+  /* Rewards only: XP, levels, badges. */
+  --color-reward: #fbbf24;
+  --color-on-reward: #0e1223;
+
+  /* Chart series. The bot's line is also dashed. */
+  --color-series-player: #338ced;
+  --color-series-bot: #e76624;
+
+  --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Type scale of DESIGN.md. Body is 14px (text-sm), labels are 12px (text-xs): nothing goes below. */
+  --text-title: 1.75rem;
+  --text-title--line-height: 1.2;
+  --text-title--letter-spacing: -0.02em;
+  --text-title--font-weight: 600;
+  --text-heading: 1.25rem;
+  --text-heading--line-height: 1.25;
+  --text-heading--letter-spacing: -0.01em;
+  --text-heading--font-weight: 600;
+  --text-price: 1.375rem;
+  --text-price--line-height: 1.2;
+  --text-price--letter-spacing: -0.01em;
+  --text-price--font-weight: 600;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+
+  --shadow-float: 0 12px 32px -12px rgb(0 0 0 / 0.6);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    scrollbar-color: var(--color-line) var(--color-page);
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-page);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent-soft) 35%, transparent);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent-soft);
+    outline-offset: 2px;
+  }
+
+  input,
+  textarea {
+    caret-color: var(--color-accent-soft);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+}

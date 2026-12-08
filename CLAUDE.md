@@ -39,6 +39,13 @@ Un hook dans `.claude/settings.json` joue un son Windows à la fin de chaque ré
 ## Commandes
 
 - `npm install` : installer les dépendances.
-- `npm test` : tests du moteur et du serveur.
-- `npm run dev` : serveur et interface en développement.
-- `npm run typecheck` : vérification des types.
+- `npm run dev` : serveur de jeu (127.0.0.1:3001) et interface (http://127.0.0.1:5173). Sous Windows, si l'arrêt laisse des processus `node` actifs, les arrêter par PID (`netstat -ano | grep LISTENING`).
+- `npm test` : tests du moteur et du serveur, puis de l'interface.
+- `npm run typecheck` : vérification des types des quatre modules.
+- `npm run data:prefetch -w @portfolio-game/server` : remplir le cache des cours (ajouter `-- --refresh` après une division d'action).
+- `npm run data:check -w @portfolio-game/server` : vérifier que Yahoo Finance et Binance répondent.
+- `npm run data:reset-game -w @portfolio-game/server` : effacer parties et porte-monnaie en gardant les cours (serveur arrêté).
+
+## Sécurité du serveur local
+
+Le serveur n'écoute que sur 127.0.0.1, valide chaque message avec les schémas de `packages/protocol`, et n'accepte que les pages servies depuis `http://127.0.0.1:5173` ou `http://localhost:5173` (ajouter une origine avec la variable `ALLOWED_ORIGINS`). Il n'envoie jamais un cours postérieur au jour atteint par la partie : ne pas contourner `sessions/views.ts`.
