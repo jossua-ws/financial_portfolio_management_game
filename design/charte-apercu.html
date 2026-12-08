@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charte graphique : deux propositions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0; background: #07080d; color: #e8ecf3;
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  .intro { padding: 40px 32px 0; max-width: 78ch; }
+  h1 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 12px; text-wrap: balance; }
+  .intro p { margin: 0 0 8px; color: #a9b3c4; max-width: 72ch; }
+  .compare { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 28px 32px 56px; }
+  @media (min-width: 1280px) { .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .intro { padding: 24px 16px 0; } .compare { padding: 20px 12px 40px; } }
+
+  /* ---------- Jetons des deux chartes ---------- */
+  .charte-a {
+    --page: #020617; --card: #0E1223; --raised: #1A1E2F; --border: #334155;
+    --text: #F8FAFC; --text-2: #94A3B8;
+    --accent: #2563EB; --on-accent: #FFFFFF; --accent-soft: #60A5FA;
+    --up: #26A69A; --down: #EF5350; --down-text: #EF5350;
+    --reward: #FBBF24; --on-reward: #0E1223;
+    --series-player: #338CED; --series-bot: #E76624;
+  }
+  .charte-b {
+    --page: #0F172A; --card: #222735; --raised: #2C3447; --border: #3A4560;
+    --text: #F8FAFC; --text-2: #A3B0C4;
+    --accent: #F59E0B; --on-accent: #0F172A; --accent-soft: #A78BFA;
+    --up: #26A69A; --down: #EF5350; --down-text: #F47C79;
+    --reward: #F59E0B; --on-reward: #0F172A;
+    --series-player: #D28E05; --series-bot: #9887EF;
+  }
+
+  .charte {
+    background: var(--page); color: var(--text); border: 1px solid var(--border);
+    border-radius: 16px; padding: 24px; min-width: 0;
+    scrollbar-color: var(--border) var(--page);
+  }
+  .charte ::selection { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); color: var(--text); }
+  .charte :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+  .charte h2 { font-size: 20px; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 4px; }
+  .charte .esprit { margin: 0 0 20px; color: var(--text-2); max-width: 62ch; }
+  .charte h3 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--text); }
+  .num { font-variant-numeric: tabular-nums; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .icon { width: 16px; height: 16px; flex: none; }
+
+  /* ---------- Mini-écran de partie ---------- */
+  .app { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.6); }
+  .app-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .app-bar .defi { font-weight: 600; margin-right: auto; }
+  .app-bar .defi span { display: block; font-weight: 400; font-size: 12px; color: var(--text-2); }
+  .clock { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .clock button {
+    appearance: none; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 13px;
+    min-width: 36px; height: 34px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    transition: background-color 160ms ease-out, color 160ms ease-out;
+  }
+  .clock button + button { border-left: 1px solid var(--border); }
+  .clock button:hover { background: var(--raised); color: var(--text); }
+  .clock button[aria-pressed="true"] { background: var(--raised); color: var(--text); font-weight: 600; }
+  .wallet { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 8px; background: var(--raised); color: var(--text); font-weight: 600; text-decoration: none; }
+  .wallet .icon { color: var(--accent-soft); }
+
+  .app-body { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(220px, 1fr); }
+  @media (max-width: 640px) { .app-body { grid-template-columns: minmax(0, 1fr); } }
+  .pane { padding: 16px; min-width: 0; }
+  .pane + .pane { border-left: 1px solid var(--border); }
+  @media (max-width: 640px) { .pane + .pane { border-left: 0; border-top: 1px solid var(--border); } }
+
+  .quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 8px; }
+  .quote .name { font-weight: 600; font-size: 15px; }
+  .quote .price { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .delta { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+  .delta.up { color: var(--up); }
+  .delta.down { color: var(--down-text); }
+  .chart-wrap { position: relative; }
+  .plot { min-width: 0; }
+  .plot svg { display: block; max-width: 100%; height: auto; }
+  .sample { font-size: 12px; color: var(--text-2); margin: 4px 0 0; }
+  .tip {
+    position: absolute; pointer-events: none; opacity: 0; transition: opacity 120ms ease-out;
+    background: var(--raised); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; line-height: 1.45; white-space: nowrap; box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.7);
+  }
+  .tip.on { opacity: 1; }
+  .tip b { display: block; font-weight: 600; margin-bottom: 2px; }
+  .tip dl { display: grid; grid-template-columns: auto auto; gap: 0 12px; margin: 0; }
+  .tip dt { color: var(--text-2); } .tip dd { margin: 0; text-align: right; }
+
+  .equity { margin-top: 20px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--text-2); margin: 0 0 6px; padding: 0; list-style: none; }
+  .legend li { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { width: 22px; height: 8px; }
+
+  .ticket label, .ticket legend { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 4px; padding: 0; }
+  .ticket fieldset { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button { appearance: none; border: 0; background: transparent; color: var(--text-2); font: inherit; font-weight: 500; height: 36px; cursor: pointer; transition: background-color 160ms ease-out, color 160ms ease-out; }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button:hover { color: var(--text); }
+  .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); font-weight: 600; }
+  .field { margin-bottom: 12px; }
+  .field input, .field select {
+    width: 100%; height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--page); color: var(--text); font: inherit; font-variant-numeric: tabular-nums; caret-color: var(--accent-soft);
+  }
+  .field input::placeholder { color: var(--text-2); }
+  .hint { display: flex; gap: 8px; font-size: 12px; color: var(--text-2); margin: 0 0 12px; }
+  .hint .icon { margin-top: 1px; color: var(--accent-soft); }
+  .cta {
+    appearance: none; width: 100%; height: 42px; border: 0; border-radius: 8px; cursor: pointer;
+    background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600;
+    transition: filter 160ms ease-out, transform 160ms ease-out;
+  }
+  .cta:hover { filter: brightness(1.1); }
+  .cta:active { transform: translateY(1px); }
+
+  .positions { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
+  .positions caption { text-align: left; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  .positions th { font-weight: 500; font-size: 12px; color: var(--text-2); text-align: left; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .positions td { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); vertical-align: top; }
+  .positions th:not(:first-child), .positions td:not(:first-child) { text-align: right; }
+  .positions small { display: block; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .positions td > .num { display: block; }
+  .positions td .delta { justify-content: flex-end; font-size: 12px; }
+
+  .app-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 16px; border-top: 1px solid var(--border); }
+  .xp { flex: 1 1 220px; min-width: 0; }
+  .xp-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+  .xp-head strong { color: var(--text); font-weight: 600; }
+  .xp-track { height: 8px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+  .xp-fill { height: 100%; width: 64%; border-radius: 999px; background: var(--reward); }
+  .badge { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--reward) 55%, transparent); background: color-mix(in srgb, var(--reward) 12%, transparent); font-size: 12px; font-weight: 600; }
+  .badge .icon { color: var(--reward); }
+
+  /* ---------- Nuancier ---------- */
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin: 24px 0 0; padding: 0; list-style: none; }
+  .swatches li { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: center; }
+  .chip { width: 36px; height: 36px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); }
+  .swatches span { display: block; font-size: 12px; line-height: 1.35; }
+  .swatches .hex { color: var(--text-2); font-variant-numeric: tabular-nums; text-transform: uppercase; }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="intro">
+  <h1>Charte graphique : deux propositions</h1>
+  <p>Le même écran de partie, habillé de deux façons. Compare la lisibilité des cours, la place des récompenses et l'ambiance générale, puis dis-moi laquelle tu retiens ou ce que tu veux mélanger.</p>
+  <p>Dans les deux cas, une hausse est en sarcelle et une baisse en corail, toujours accompagnées d'un signe et d'une flèche : ces deux teintes restent distinctes pour les personnes daltoniennes, contrairement au vert et au rouge classiques.</p>
+</header>
+
+<main class="compare">
+  <section class="charte charte-a" data-key="a" aria-labelledby="titre-a"></section>
+  <section class="charte charte-b" data-key="b" aria-labelledby="titre-b"></section>
+</main>
+
+<script>
+const CHARTES = {
+  a: { nom: "A. Salle de marché", esprit: "Bleu nuit, sobre et professionnel. L'or est la seule couleur chaude de l'écran : il est réservé à l'XP et aux badges, qui ressortent donc tout de suite." },
+  b: { nom: "B. Or et violet", esprit: "Ardoise plus chaude, plus proche d'un jeu. L'or porte les actions principales et les récompenses, le violet les liens et le bot." },
+};
+const ROLES = [
+  ["Fond de page", "--page"], ["Cartes", "--card"], ["Relief, survol", "--raised"], ["Bordures", "--border"],
+  ["Texte", "--text"], ["Texte secondaire", "--text-2"], ["Accent, boutons", "--accent"], ["Liens, sélection", "--accent-soft"],
+  ["Hausse, gain", "--up"], ["Baisse, perte", "--down"], ["Récompenses", "--reward"],
+  ["Courbe du joueur", "--series-player"], ["Courbe du bot", "--series-bot"],
+];
+const ICONS = {
+  wallet: '<path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2"/><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2H5a2 2 0 0 1-2-2z"/><path d="M16.5 13.5h.01"/>',
+  up: '<path d="M7 17 17 7"/><path d="M8 7h9v9"/>',
+  down: '<path d="M7 7l10 10"/><path d="M17 8v9H8"/>',
+  pause: '<path d="M9 5v14"/><path d="M15 5v14"/>',
+  step: '<path d="M6 5l9 7-9 7z"/><path d="M18 5v14"/>',
+  award: '<circle cx="12" cy="9" r="5"/><path d="M9 13.5 7.5 21l4.5-2.5 4.5 2.5-1.5-7.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
+};
+const icon = n => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+
+const f2 = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const f1 = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const eur = v => f2.format(v) + " €";
+const pct = v => (v >= 0 ? "+" : "−") + f1.format(Math.abs(v)) + " %";
+const jour = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short", timeZone: "UTC" });
+
+// Deterministic sample data (seeded generator): this page shows colours, not real prices.
+function lcg(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; }
+function makeCandles() {
+  const rnd = lcg(20200203), out = [], d = new Date(Date.UTC(2020, 1, 3));
+  let prev = 412;
+  for (let i = 0; i < 44; i++) {
+    while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
+    const drift = i < 9 ? 0.002 : i < 24 ? -0.021 : 0.011;
+    const o = prev * (1 + (rnd() - 0.5) * 0.014);
+    const c = o * (1 + drift + (rnd() - 0.5) * 0.034);
+    const h = Math.max(o, c) * (1 + rnd() * 0.012);
+    const l = Math.min(o, c) * (1 - rnd() * 0.012);
+    out.push({ t: new Date(d), o, h, l, c });
+    prev = c; d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+function makeEquity() {
+  const rnd = lcg(77), p = [10000], b = [10000];
+  for (let i = 1; i < 34; i++) {
+    const mkt = i < 14 ? -0.006 : 0.006;
+    p.push(p[i - 1] * (1 + mkt * 0.9 + (rnd() - 0.45) * 0.016));
+    b.push(b[i - 1] * (1 + mkt * 0.35 + (rnd() - 0.47) * 0.007));
+  }
+  return { p, b };
+}
+const CANDLES = makeCandles(), EQUITY = makeEquity();
+const BUY_AT = 31;
+
+function candleSvg(W) {
+  const c = CANDLES, H = W < 420 ? 270 : 320, m = { t: 10, r: 46, b: 26, l: 4 };
+  const lo = Math.min(...c.map(d => d.l)), hi = Math.max(...c.map(d => d.h)), pad = (hi - lo) * 0.07;
+  const y0 = lo - pad, y1 = hi + pad, slot = (W - m.l - m.r) / c.length, bw = Math.max(3, Math.min(10, slot - 3));
+  const x = i => m.l + (i + 0.5) * slot, y = v => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
+  let s = "";
+  for (let v = Math.ceil(y0 / 25) * 25; v <= y1; v += 25) {
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--border)" stroke-opacity="0.45"/>`;
+    s += `<text x="${W - m.r + 8}" y="${y(v) + 4}" fill="var(--text-2)" font-size="11">${Math.round(v)}</text>`;
+  }
+  c.forEach((d, i) => {
+    if (i % 10 === 0) s += `<text x="${i ? x(i) : m.l}" y="${H - 6}" fill="var(--text-2)" font-size="11" text-anchor="${i ? "middle" : "start"}">${jour.format(d.t)}</text>`;
+    const col = d.c >= d.o ? "var(--up)" : "var(--down)", top = y(Math.max(d.o, d.c)), bh = Math.max(1.5, Math.abs(y(d.o) - y(d.c)));
+    s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(d.h)}" y2="${y(d.l)}" stroke="${col}" stroke-width="1.25"/>`;
+    s += `<rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${bh}" rx="1" fill="${col}"/>`;
+  });
+  const sma = c.map((_, i) => i < 9 ? null : c.slice(i - 9, i + 1).reduce((a, d) => a + d.c, 0) / 10);
+  s += `<path d="${sma.map((v, i) => v == null ? "" : `${sma[i - 1] == null ? "M" : "L"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--accent-soft)" stroke-width="2" stroke-linejoin="round"/>`;
+  const buy = c[BUY_AT].o, stop = buy * 0.94, bx = x(BUY_AT), by = y(c[BUY_AT].l) + 14;
+  s += `<line x1="${bx}" x2="${W - m.r}" y1="${y(stop)}" y2="${y(stop)}" stroke="var(--text-2)" stroke-width="1.25" stroke-dasharray="5 4"/>`;
+  s += `<text x="${W - m.r - 4}" y="${y(stop) + 14}" fill="var(--text-2)" font-size="11" text-anchor="end">Stop-loss ${eur(stop)}</text>`;
+  s += `<path d="M${bx} ${by - 9}l7 11h-14z" fill="var(--accent-soft)" stroke="var(--card)" stroke-width="2" stroke-linejoin="round"/>`;
+  s += `<text x="${bx}" y="${y(c[BUY_AT].h) - 12}" fill="var(--text)" font-size="11" font-weight="600" text-anchor="middle" stroke="var(--card)" stroke-width="3" paint-order="stroke">Achat</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Graphique en chandeliers de LVMH, données d'exemple, avec moyenne mobile, repère d'achat et niveau de stop-loss" width="${W}" height="${H}" data-slot="${slot}" data-left="${m.l}">${s}</svg>`;
+}
+
+function equitySvg(W) {
+  const { p, b } = EQUITY, H = 170, m = { t: 12, r: 88, b: 10, l: 4 };
+  const all = p.concat(b), lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * 0.12;
+  const x = i => m.l + i * (W - m.l - m.r) / (p.length - 1), y = v => m.t + (1 - (v - lo + pad) / (hi - lo + 2 * pad)) * (H - m.t - m.b);
+  const path = a => a.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+  const last = a => a[a.length - 1], ex = x(p.length - 1);
+  let yp = y(last(p)), yb = y(last(b));
+  if (Math.abs(yp - yb) < 15) { const mid = (yp + yb) / 2, dir = yp < yb ? -1 : 1; yp = mid + dir * 8; yb = mid - dir * 8; }
+  let s = `<line x1="${m.l}" x2="${W - m.r}" y1="${y(10000)}" y2="${y(10000)}" stroke="var(--border)"/>`;
+  s += `<path d="${path(b)}" fill="none" stroke="var(--series-bot)" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>`;
+  s += `<path d="${path(p)}" fill="none" stroke="var(--series-player)" stroke-width="2" stroke-linejoin="round"/>`;
+  s += `<circle cx="${ex}" cy="${y(last(b))}" r="4" fill="var(--series-bot)" stroke="var(--card)" stroke-width="2"/>`;
+  s += `<circle cx="${ex}" cy="${y(last(p))}" r="4" fill="var(--series-player)" stroke="var(--card)" stroke-width="2"/>`;
+  s += `<text x="${ex + 10}" y="${yp + 4}" fill="var(--text)" font-size="12" font-weight="600">Toi ${pct((last(p) / 10000 - 1) * 100)}</text>`;
+  s += `<text x="${ex + 10}" y="${yb + 4}" fill="var(--text)" font-size="12">Bot ${pct((last(b) / 10000 - 1) * 100)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Valeur du portefeuille du joueur comparée à celle du bot, données d'exemple">${s}</svg>`;
+}
+
+function deltaHtml(v, extra = "") {
+  return `<span class="delta num ${v >= 0 ? "up" : "down"}">${icon(v >= 0 ? "up" : "down")}${pct(v)}${extra}</span>`;
+}
+
+function render(section) {
+  const key = section.dataset.key, ch = CHARTES[key];
+  const lastC = CANDLES[CANDLES.length - 1].c, prevC = CANDLES[CANDLES.length - 2].c;
+  section.innerHTML = `
+    <h2 id="titre-${key}">${ch.nom}</h2>
+    <p class="esprit">${ch.esprit}</p>
+    <div class="app">
+      <div class="app-bar">
+        <div class="defi">Krach Covid 2020<span class="num">Jour 34 sur 104</span></div>
+        <div class="clock" role="group" aria-label="Vitesse du replay">
+          <button type="button" aria-label="Mettre en pause">${icon("pause")}</button>
+          <button type="button" aria-label="Avancer d'un jour">${icon("step")}</button>
+          <button type="button" aria-pressed="true">×1</button>
+          <button type="button" aria-pressed="false">×2</button>
+          <button type="button" aria-pressed="false">×5</button>
+        </div>
+        <a class="wallet num" href="#" aria-label="Porte-monnaie : 12 480,50 euros">${icon("wallet")}12&nbsp;480,50&nbsp;€</a>
+      </div>
+      <div class="app-body">
+        <div class="pane">
+          <div class="quote">
+            <span class="name">LVMH</span>
+            <span class="price num">${eur(lastC)}</span>
+            ${deltaHtml((lastC / prevC - 1) * 100)}
+          </div>
+          <div class="chart-wrap"><div class="plot" data-plot="candles"></div><div class="tip" role="status"></div></div>
+          <p class="sample">Données d'exemple. Survole le graphique pour lire une journée.</p>
+          <div class="equity">
+            <h3>Valeur du portefeuille</h3>
+            <ul class="legend">
+              <li><svg viewBox="0 0 22 8" aria-hidden="true"><path d="M0 4h22" stroke="var(--series-player)" stroke-width="2"/></svg>Toi</li>
+              <li><svg viewBox="0 0 22 8" aria-hidden="true"><path d="M0 4h22" stroke="var(--series-bot)" stroke-width="2" stroke-dasharray="6 4"/></svg>Bot Prudent</li>
+            </ul>
+            <div class="plot" data-plot="equity"></div>
+          </div>
+        </div>
+        <div class="pane">
+          <form class="ticket" onsubmit="return false">
+            <fieldset>
+              <legend>Sens de l'ordre</legend>
+              <div class="seg"><button type="button" aria-pressed="true">Acheter</button><button type="button" aria-pressed="false">Vendre</button></div>
+            </fieldset>
+            <div class="field"><label for="type-${key}">Type d'ordre</label>
+              <select id="type-${key}"><option>Au marché</option><option>Limite</option></select></div>
+            <div class="field"><label for="montant-${key}">Montant en euros</label>
+              <input id="montant-${key}" inputmode="decimal" value="500,00"></div>
+            <div class="field"><label for="stop-${key}">Stop-loss (facultatif)</label>
+              <input id="stop-${key}" inputmode="decimal" placeholder="Prix de déclenchement"></div>
+            <p class="hint">${icon("info")}<span>Exécuté à l'ouverture du prochain jour coté.</span></p>
+            <button class="cta" type="submit">Acheter pour 500&nbsp;€</button>
+          </form>
+          <table class="positions">
+            <caption>Tes positions</caption>
+            <thead><tr><th scope="col">Actif</th><th scope="col">Valeur<span class="sr-only"> et gain</span></th></tr></thead>
+            <tbody>
+              <tr><td>LVMH</td><td><span class="num">1&nbsp;240,00&nbsp;€</span>${deltaHtml(4.2)}</td></tr>
+              <tr><td>Apple<small class="num">dont change ${pct(0.4)}</small></td><td><span class="num">2&nbsp;105,30&nbsp;€</span>${deltaHtml(-2.8)}</td></tr>
+              <tr><td>Bitcoin</td><td><span class="num">980,10&nbsp;€</span>${deltaHtml(11.6)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="app-foot">
+        <div class="xp">
+          <div class="xp-head"><strong>Niveau 3</strong><span class="num">640 / 1&nbsp;000 XP</span></div>
+          <div class="xp-track" role="progressbar" aria-label="Progression vers le niveau 4" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="640"><div class="xp-fill"></div></div>
+        </div>
+        <span class="badge">${icon("award")}Premier trade gagnant</span>
+      </div>
+    </div>
+    <ul class="swatches" aria-label="Couleurs de la charte ${ch.nom}"></ul>`;
+
+  const cs = getComputedStyle(section);
+  section.querySelector(".swatches").innerHTML = ROLES.map(([label, v]) => {
+    const hex = cs.getPropertyValue(v).trim();
+    return `<li><div class="chip" style="background:${hex}"></div><div><span>${label}</span><span class="hex">${hex}</span></div></li>`;
+  }).join("");
+
+  const wrap = section.querySelector(".chart-wrap"), tip = wrap.querySelector(".tip");
+  const plots = { candles: section.querySelector("[data-plot=candles]"), equity: section.querySelector("[data-plot=equity]") };
+  let drawn = 0;
+  const draw = () => {
+    const w = Math.round(plots.candles.clientWidth);
+    if (!w || w === drawn) return;
+    drawn = w;
+    plots.candles.innerHTML = candleSvg(w);
+    plots.equity.innerHTML = equitySvg(w);
+  };
+  draw();
+  new ResizeObserver(draw).observe(plots.candles);
+  wrap.addEventListener("pointermove", e => {
+    const svg = plots.candles.querySelector("svg"), r = svg.getBoundingClientRect();
+    const i = Math.floor((e.clientX - r.left - +svg.dataset.left) / +svg.dataset.slot);
+    const d = CANDLES[i];
+    if (!d) { tip.classList.remove("on"); return; }
+    tip.innerHTML = `<b>${jour.format(d.t)} 2020</b><dl class="num"><dt>Ouverture</dt><dd>${eur(d.o)}</dd><dt>Plus haut</dt><dd>${eur(d.h)}</dd><dt>Plus bas</dt><dd>${eur(d.l)}</dd><dt>Clôture</dt><dd>${eur(d.c)}</dd></dl>`;
+    const left = e.clientX - r.left, flip = left > r.width * 0.55;
+    tip.style.left = flip ? "" : `${left + 14}px`;
+    tip.style.right = flip ? `${r.width - left + 14}px` : "";
+    tip.style.top = "8px";
+    tip.classList.add("on");
+  });
+  wrap.addEventListener("pointerleave", () => tip.classList.remove("on"));
+}
+document.querySelectorAll(".charte").forEach(render);
+</script>
+</body>
+</html>

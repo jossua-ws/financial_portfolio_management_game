@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Calendar.wav').PlaySync() } catch { [console]::beep(880,250) }"
+            ],
+            "timeout": 15,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Messaging.wav').PlaySync() } catch { [console]::beep(1175,250) }"
+            ],
+            "timeout": 15,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion|ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Messaging.wav').PlaySync() } catch { [console]::beep(1175,250) }"
+            ],
+            "timeout": 15,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
