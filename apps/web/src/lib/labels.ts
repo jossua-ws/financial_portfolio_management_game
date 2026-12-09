@@ -4,7 +4,7 @@
  * keeps one name everywhere (a take-profit sale is always an "objectif de gain").
  */
 import type { AssetClass, CancelReason, Fill, Order, RejectReason, WalletEntryKind } from "@portfolio-game/engine";
-import type { InstrumentView } from "@portfolio-game/protocol";
+import type { InstrumentView, SessionKind } from "@portfolio-game/protocol";
 import { formatEur, formatPrice, formatQty } from "./format.ts";
 
 export const REJECT_MESSAGES: Record<RejectReason, string> = {
@@ -29,11 +29,18 @@ export const CANCEL_MESSAGES: Record<CancelReason, string> = {
   session_finished: "annulé à la fin de la partie",
 };
 
+/** The two kinds of game that have no title of their own, named as the server names them in their titles. */
+export const GAME_KIND_LABELS: Record<Exclude<SessionKind, "preset">, string> = {
+  custom: "Partie libre",
+  quick: "Partie rapide",
+};
+
 export const WALLET_KIND_LABELS: Record<WalletEntryKind, string> = {
   welcome: "Cadeau de bienvenue",
   topup: "Recharge",
   stake: "Mise d'une partie",
   payout: "Retour d'une partie",
+  refund: "Mise rendue (partie effacée)",
   live_buy: "Achat (portefeuille libre)",
   live_sell: "Vente (portefeuille libre)",
 };

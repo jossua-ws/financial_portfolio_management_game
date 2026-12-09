@@ -30,11 +30,37 @@ export const TopUpBody = z.object({
 });
 export type TopUpBody = z.infer<typeof TopUpBody>;
 
-export const CreateSessionBody = z.object({
-  presetId: z.string().min(1).max(64),
-  stakeEur: z.number().min(100).max(10_000_000),
-});
+const stakeEur = z.number().min(100).max(10_000_000);
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** The durations a custom game can last, in months. */
+export const CUSTOM_GAME_MONTHS = [1, 3, 6, 12] as const;
+/** A custom game holds between 1 and this many instruments. */
+export const CUSTOM_GAME_MAX_INSTRUMENTS = 6;
+/** A quick game always lasts this many months. */
+export const QUICK_GAME_MONTHS = 6;
+
+/**
+ * Three ways to start a game:
+ * - preset: one of the proposed periods;
+ * - custom: a start date, a duration and 1 to 6 instruments chosen by the player;
+ * - quick: a period and three instruments drawn at random by the server.
+ */
+export const CreateSessionBody = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("preset"), presetId: z.string().min(1).max(64), stakeEur }),
+  z.object({
+    kind: z.literal("custom"),
+    /** First day of the period, "YYYY-MM-DD". */
+    start: isoDate,
+    months: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]),
+    instrumentIds: z.array(z.string().min(1).max(32)).min(1).max(CUSTOM_GAME_MAX_INSTRUMENTS),
+    stakeEur,
+  }),
+  z.object({ kind: z.literal("quick"), stakeEur }),
+]);
 export type CreateSessionBody = z.infer<typeof CreateSessionBody>;
+
+export type SessionKind = CreateSessionBody["kind"];
 
 // ---------------------------------------------------------------------------
 // Inbound: WebSocket messages
@@ -168,6 +194,9 @@ export type ApiErrorCode =
   | "session_already_active"
   | "insufficient_balance"
   | "session_active"
+  | "session_not_active"
+  | "invalid_period"
+  | "instrument_unavailable"
   | "payload_too_large"
   | "unsupported_media_type"
   | "scenario_unavailable"
@@ -183,8 +212,18 @@ export interface HealthResponse {
   status: "ok";
 }
 
+export interface UniverseInstrumentView extends InstrumentView {
+  /** First date a game can start with this instrument: its history must cover the warm-up before it. */
+  playableFrom: string;
+}
+
+/** GET /api/universe: what a custom game can be built from. */
 export interface UniverseResponse {
-  instruments: InstrumentView[];
+  instruments: UniverseInstrumentView[];
+  /** Earliest start date of a custom game, whatever the instruments (limited by the EUR/USD history). */
+  earliestStart: string;
+  /** Last day whose prices are final: a game cannot end after it. */
+  latestEnd: string;
 }
 
 export interface ScenarioPresetView {
@@ -216,8 +255,14 @@ export interface WalletResponse {
 /** One game. Also the answer of GET /api/sessions/:id. */
 export interface SessionSummary {
   sessionId: string;
-  presetId: string;
+  kind: SessionKind;
+  /** Null for a custom or a quick game. */
+  presetId: string | null;
   title: string;
+  /** First and last day of the period, "YYYY-MM-DD". */
+  start: string;
+  end: string;
+  instruments: InstrumentView[];
   status: SessionStatus;
   stakeEur: number;
   /** Playable days played so far, and in total. */
@@ -231,6 +276,15 @@ export interface SessionSummary {
 
 export interface SessionsResponse {
   sessions: SessionSummary[];
+}
+
+/**
+ * DELETE /api/sessions/:id: stops an active game and erases it.
+ * The stake goes back to the wallet in full and the game leaves the history.
+ */
+export interface DiscardSessionResponse {
+  refundedEur: number;
+  wallet: WalletResponse;
 }
 
 export interface CreateSessionResponse {

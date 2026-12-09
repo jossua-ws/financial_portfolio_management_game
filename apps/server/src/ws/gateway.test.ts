@@ -362,8 +362,12 @@ describe("a game that can no longer be valued", () => {
     expect(result).toEqual({
       summary: {
         sessionId,
+        kind: "preset",
         presetId: "solo",
         title: "Solo de test",
+        start: "2021-01-06",
+        end: "2021-01-12",
+        instruments: [{ id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" }],
         status: "finished",
         stakeEur: 1_000,
         daysPlayed: 0,
@@ -410,7 +414,7 @@ describe("a game that can no longer be valued", () => {
     expect((await open(test, sessionId)).view).toEqual(view);
     await expectRefund(test, sessionId);
     // The wallet is free again.
-    expect((await test.rest("POST", "/api/sessions", { body: { presetId: "solo", stakeEur: 500 } })).status).toBe(201);
+    expect((await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "solo", stakeEur: 500 } })).status).toBe(201);
   });
 
   it("ends the game when a single day of a longer advance cannot be valued, even though the last one can", async () => {

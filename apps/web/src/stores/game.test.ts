@@ -9,9 +9,11 @@ import { applyTick } from "../lib/sessionView.ts";
 import type { SocketFactory, SocketLike } from "../lib/socket.ts";
 import type { Fill, Order } from "@portfolio-game/engine";
 import type { InstrumentView } from "@portfolio-game/protocol";
+import { hasCode } from "../lib/api.ts";
 import { fillSentence, orderKindLabel, saleResult, unitsLabel } from "../lib/labels.ts";
 import {
   cancelOrder,
+  discardGame,
   finishGame,
   openGame,
   pause,
@@ -75,9 +77,16 @@ async function connect(backend: FakeBackend, sessionId = "demo"): Promise<Traffi
 
 /** A new game without any order, on the short sample period: nothing in it can pause the clock. */
 async function freshGame(backend: FakeBackend): Promise<string> {
-  const created = backend.api.createSession({ presetId: "exemple-printemps", stakeEur: 1000 });
+  const created = backend.api.createSession({ kind: "preset", presetId: "exemple-printemps", stakeEur: 1000 });
   await vi.advanceTimersByTimeAsync(backend.latencyMs + 10);
   return (await created).sessionId;
+}
+
+/** Awaits a request of the sample backend, letting its artificial delay elapse. */
+async function settled<T>(request: Promise<T>): Promise<T> {
+  const [result] = await Promise.allSettled([request, vi.advanceTimersByTimeAsync(200)]);
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
 }
 
 function dayNow(): number {
@@ -444,6 +453,105 @@ describe("end of a game", () => {
     const wallet = await Promise.all([backend.api.getWallet(), vi.advanceTimersByTimeAsync(50)]).then(([value]) => value);
     expect(wallet.canTopUp).toBe(true);
     expect(wallet.committedEur).toBe(0);
+  });
+});
+
+describe("stopping and erasing a game", () => {
+  it("gives the whole stake back, forgets the game and lets go of its connection", async () => {
+    const backend = new FakeBackend("joueur", 20);
+    const traffic = await connect(backend);
+    const before = await settled(backend.api.getWallet());
+    expect(before.committedEur).toBe(10_000);
+    play();
+
+    const outcome = await settled(discardGame(backend.api, "demo"));
+    if (!outcome.ok) throw new Error("the game was not erased");
+    expect(outcome.refundedEur).toBe(10_000);
+    expect(outcome.wallet.balanceEur).toBeCloseTo(before.balanceEur + 10_000, 6);
+    expect(outcome.wallet.committedEur).toBe(0);
+    expect(outcome.wallet.canTopUp).toBe(true);
+    expect(outcome.wallet.entries[0]).toMatchObject({ kind: "refund", amountEur: 10_000 });
+
+    // Nothing of the game is left on screen, and the client stops talking to it.
+    const state = useGame.getState();
+    expect(state.view).toBeNull();
+    expect(state.sessionId).toBeNull();
+    expect(state.playing).toBe(false);
+    const sent = traffic.sent.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(traffic.sent).toHaveLength(sent);
+    expect(useGame.getState().unknown).toBe(false);
+
+    const sessions = await settled(backend.api.getSessions());
+    expect(sessions.sessions.some((game) => game.sessionId === "demo")).toBe(false);
+    expect(sessions.sessions.every((game) => game.status === "finished")).toBe(true);
+  });
+
+  it("reports the refusal and keeps the game when the server says no", async () => {
+    const backend = new FakeBackend("joueur", 20);
+    await connect(backend);
+    const outcome = await settled(discardGame(backend.api, "partie-terminee"));
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(hasCode(outcome.error, "session_not_active")).toBe(true);
+    expect(useGame.getState().view?.sessionId).toBe("demo");
+    expect(useGame.getState().synced).toBe(true);
+  });
+
+  it("starts the three kinds of game the server offers", async () => {
+    const backend = new FakeBackend("nouveau", 5);
+    const quick = await settled(backend.api.createSession({ kind: "quick", stakeEur: 500 }));
+    let games = (await settled(backend.api.getSessions())).sessions;
+    expect(games[0]).toMatchObject({ sessionId: quick.sessionId, kind: "quick", presetId: null, status: "active" });
+    expect(games[0]?.instruments).toHaveLength(3);
+    await expect(settled(backend.api.createSession({ kind: "quick", stakeEur: 500 }))).rejects.toMatchObject({ code: "session_already_active" });
+    await settled(backend.api.discardSession(quick.sessionId));
+    const preset = await settled(backend.api.createSession({ kind: "preset", presetId: "exemple-printemps", stakeEur: 500 }));
+    games = (await settled(backend.api.getSessions())).sessions;
+    expect(games.find((game) => game.sessionId === preset.sessionId)).toMatchObject({ kind: "preset", presetId: "exemple-printemps", start: "2020-04-01" });
+  });
+
+  it("starts a custom game and refuses an asset that is not playable yet", async () => {
+    const backend = new FakeBackend("nouveau", 5);
+    let games = (await settled(backend.api.getSessions())).sessions;
+    const universe = await settled(backend.api.getUniverse());
+    const late = universe.instruments.find((instrument) => instrument.playableFrom > universe.earliestStart);
+    if (!late) throw new Error("the sample universe needs a late asset");
+    await expect(
+      settled(backend.api.createSession({ kind: "custom", start: universe.earliestStart, months: 3, instrumentIds: [late.id], stakeEur: 500 })),
+    ).rejects.toMatchObject({ code: "instrument_unavailable" });
+    const custom = await settled(
+      backend.api.createSession({ kind: "custom", start: "2019-06-03", months: 3, instrumentIds: ["MC.PA", "AAPL"], stakeEur: 500 }),
+    );
+    games = (await settled(backend.api.getSessions())).sessions;
+    expect(games.find((game) => game.sessionId === custom.sessionId)).toMatchObject({ kind: "custom", start: "2019-06-03", end: "2019-09-02" });
+  });
+
+  it("never shows the game as missing while the player's own erasure is on its way", async () => {
+    // The server tells the socket that the game is gone before it answers the request.
+    const backend = new FakeBackend("joueur", 20);
+    await connect(backend);
+    let shownMissing = false;
+    const stop = useGame.subscribe((state) => {
+      if (state.unknown) shownMissing = true;
+    });
+    const outcome = await settled(discardGame(backend.api, "demo"));
+    stop();
+    expect(outcome.ok).toBe(true);
+    expect(shownMissing).toBe(false);
+  });
+
+  it("says the game is missing when it was erased from somewhere else", async () => {
+    const backend = new FakeBackend("joueur", 20);
+    const traffic = await connect(backend);
+    play();
+    // Another tab erases the game: this one only hears of it on its socket.
+    await settled(backend.api.discardSession("demo"));
+    const state = useGame.getState();
+    expect(state.unknown).toBe(true);
+    expect(state.playing).toBe(false);
+    const sent = traffic.sent.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(traffic.sent).toHaveLength(sent);
   });
 });
 

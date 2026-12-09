@@ -222,3 +222,19 @@ export function toInputText(value: number, maxDigits = 2): string {
   const floored = Math.floor(value * factor + 1e-9) / factor;
   return String(floored).replace(".", ",");
 }
+
+/**
+ * A title as the server writes it ("Partie libre · 15 juil. 2008 – 14 janv. 2009"), tied where it
+ * must not break: each separator stays with the word before it, and each date stays in one piece.
+ * When the title takes several lines, none starts with "·" or "–" and none splits a date.
+ */
+export function tieSeparators(title: string): string {
+  return title.replace(/(\d{1,2}(?:er)?) (\p{L}+\.?) (\d{4})/gu, "$1 $2 $3").replace(/ ([·–—]) /g, " $1 ");
+}
+
+/** The text a euro field shows for an amount: whole euros as they are, cents always on two digits ("6301,10"). Never rounded up. */
+export function toMoneyInputText(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  const cents = Math.floor(value * 100 + 1e-6);
+  return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2).replace(".", ",");
+}

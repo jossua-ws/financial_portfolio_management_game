@@ -25,6 +25,13 @@ export interface EquityChartProps {
   baseline: number;
   /** Shown instead of the reading help while there is no line yet (a single point). */
   emptyHint: string;
+  /** Height of the plot, x-axis band included. */
+  height?: number;
+  /**
+   * Where the game screen pins its left part (the `pin` variant), take the height the layout gives
+   * instead of a fixed one: the plot then shrinks from 168px down to 96px when the window is short.
+   */
+  fill?: boolean;
   className?: string;
 }
 
@@ -33,7 +40,7 @@ const STYLE = {
   bot: { stroke: "stroke-series-bot", fill: "fill-series-bot", dash: "6 4" },
 } as const;
 
-const HEIGHT = 208;
+const DEFAULT_HEIGHT = 208;
 const TOP = 14;
 const BOTTOM = 26;
 /** Room on the right for the label at the end of each line ("Toi +12,4 %"). */
@@ -47,7 +54,7 @@ function textWidth(text: string): number {
 }
 
 /** The smallest round step (1, 2, 2.5 or 5 times a power of ten) that puts at most `maxTicks` values on the axis. */
-function tickStep(range: number, maxTicks = 5): number {
+function tickStep(range: number, maxTicks: number): number {
   if (!(range > 0)) return 1;
   const power = 10 ** Math.floor(Math.log10(range / maxTicks));
   for (const unit of [1, 2, 2.5, 5]) {
@@ -62,21 +69,28 @@ function pointLabel(labels: readonly string[] | undefined, index: number, style:
   return index === 0 ? "Départ" : `Jour ${index}`;
 }
 
-export function EquityChart({ series, labels, baseline, emptyHint, className }: EquityChartProps) {
+export function EquityChart({ series, labels, baseline, emptyHint, height = DEFAULT_HEIGHT, fill = false, className }: EquityChartProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
   const [active, setActive] = useState<number | null>(null);
   const titleId = useId();
 
   useEffect(() => {
     const element = wrapRef.current;
     if (!element) return;
-    const measure = (): void => setWidth(Math.round(element.clientWidth));
+    const measure = (): void => {
+      setWidth(Math.round(element.clientWidth));
+      setMeasuredHeight(Math.round(element.clientHeight));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  // A fixed height is known at once; a height given by the layout is read from the box.
+  const HEIGHT = fill && measuredHeight > 0 ? measuredHeight : height;
 
   const count = Math.max(0, ...series.map((item) => item.values.length));
   const player = series.find((item) => item.id === "player") ?? series[0];
@@ -98,7 +112,8 @@ export function EquityChart({ series, labels, baseline, emptyHint, className }: 
     const y = (value: number): number => TOP + (1 - (value - low) / (high - low)) * plotHeight;
 
     // Round values on the axis, and always the stake itself; a tick too close to the stake gives way to it.
-    const step = tickStep(high - low);
+    // A shorter plot carries fewer of them: about one every 32px, five at most.
+    const step = tickStep(high - low, Math.min(5, Math.max(2, Math.floor(plotHeight / 32))));
     const ticks: number[] = [];
     for (let value = Math.ceil(low / step) * step; value <= high; value += step) {
       if (Math.abs(y(value) - y(baseline)) >= 15) ticks.push(value);
@@ -109,7 +124,7 @@ export function EquityChart({ series, labels, baseline, emptyHint, className }: 
     const span = Math.max(count - 1, MIN_SPAN);
     const x = (index: number): number => left + (plotWidth * index) / span;
     return { left, x, y, ticks, step: plotWidth / span };
-  }, [series, baseline, width, count]);
+  }, [series, baseline, width, count, HEIGHT]);
 
   const { left, x, y, ticks } = geometry;
   const baselineY = y(baseline);
@@ -167,9 +182,9 @@ export function EquityChart({ series, labels, baseline, emptyHint, className }: 
   const flip = active !== null && x(active) > width * 0.5;
 
   return (
-    <div className={className}>
+    <div className={cx(fill ? "pin:flex pin:min-h-0 pin:flex-1 pin:flex-col" : null, className)}>
       {series.length >= 2 ? (
-        <ul className="mb-1.5 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-ink-2">
+        <ul className="mb-1.5 flex flex-none list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-ink-2">
           {series.map((item) => (
             <li key={item.id} className="inline-flex items-center gap-1.5">
               <svg viewBox="0 0 22 8" width="22" height="8" aria-hidden="true">
@@ -190,14 +205,15 @@ export function EquityChart({ series, labels, baseline, emptyHint, className }: 
         onPointerLeave={() => setActive(null)}
         onKeyDown={onKeyDown}
         onBlur={() => setActive(null)}
-        className="relative touch-pan-y rounded-control"
-        style={{ height: HEIGHT }}
+        className={cx("relative touch-pan-y rounded-control", fill ? "h-[208px] pin:h-auto pin:min-h-24 pin:flex-[1_1_168px]" : null)}
+        style={fill ? undefined : { height }}
       >
         <p id={titleId} className="sr-only">
           {summary} Utilise les flèches gauche et droite pour lire chaque jour.
         </p>
         {width > 0 ? (
-          <svg width={width} height={HEIGHT} viewBox={`0 0 ${width} ${HEIGHT}`} aria-hidden="true" className="block">
+          // Out of the flow: the drawing follows the size of its box and never decides it.
+          <svg width={width} height={HEIGHT} viewBox={`0 0 ${width} ${HEIGHT}`} aria-hidden="true" className="absolute left-0 top-0 block">
             {ticks.map((value) => (
               <g key={value}>
                 <line x1={left} x2={width - RIGHT} y1={y(value)} y2={y(value)} className="stroke-line/45" />
@@ -296,7 +312,7 @@ export function EquityChart({ series, labels, baseline, emptyHint, className }: 
         </div>
       </div>
 
-      <p className="mt-1 text-xs text-ink-2">
+      <p className="mt-1 flex-none text-xs text-ink-2">
         {count <= 1
           ? emptyHint
           : `Le trait horizontal est ta mise de départ (${formatEurWhole(baseline)}) : au-dessus, tu gagnes ; en dessous, tu perds.`}

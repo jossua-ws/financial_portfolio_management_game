@@ -11,7 +11,9 @@ import {
   moneyProblemText,
   parseDecimal,
   parseMoney,
+  tieSeparators,
   toInputText,
+  toMoneyInputText,
 } from "./format.ts";
 
 const NBSP = " ";
@@ -64,6 +66,14 @@ describe("dates", () => {
   it("leaves a label that is not a date untouched", () => {
     expect(formatDay("Jour 12")).toBe("Jour 12");
   });
+
+  it("ties a title where it must not break: before a separator, and inside a date", () => {
+    expect(tieSeparators("Partie libre · 15 juil. 2008 – 1 mai 2009")).toBe(
+      `Partie libre${NBSP}· 15${NBSP}juil.${NBSP}2008${NBSP}– 1${NBSP}mai${NBSP}2009`,
+    );
+    expect(tieSeparators("Krach Covid 2020")).toBe("Krach Covid 2020");
+    expect(tieSeparators("Rallye de l'IA 2023")).toBe("Rallye de l'IA 2023");
+  });
 });
 
 describe("amounts in euros typed by the player", () => {
@@ -109,5 +119,13 @@ describe("amount fields", () => {
   it("never rounds a quantity up when it fills a field", () => {
     expect(toInputText(1.2345678, 6)).toBe("1,234567");
     expect(toInputText(10000)).toBe("10000");
+  });
+
+  it("fills a euro field with whole euros or with two digits of cents, and what it fills is read back as the same amount", () => {
+    expect(toMoneyInputText(10000)).toBe("10000");
+    expect(toMoneyInputText(6301.1)).toBe("6301,10");
+    expect(toMoneyInputText(6301.129)).toBe("6301,12");
+    expect(toMoneyInputText(0.05)).toBe("0,05");
+    expect(parseMoney(toMoneyInputText(6301.1))).toEqual({ ok: true, value: 6301.1 });
   });
 });

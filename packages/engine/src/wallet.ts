@@ -11,7 +11,8 @@ export const WALLET_MIN_STAKE_EUR = 100;
 
 export type TopUpRefusal = "invalid_amount" | "amount_too_large" | "game_active";
 export type StakeRefusal = "invalid_amount" | "below_minimum" | "insufficient_balance" | "already_staked";
-export type PayoutRefusal = "invalid_amount" | "unknown_session" | "already_paid";
+export type PayoutRefusal = "invalid_amount" | "unknown_session" | "already_paid" | "already_refunded";
+export type RefundRefusal = "unknown_session" | "already_paid" | "already_refunded";
 
 export type WalletResult<Refusal extends string> =
   | {
@@ -42,14 +43,22 @@ export function walletBalance(entries: readonly WalletEntry[]): number {
   return cents / 100 + 0;
 }
 
-/** Stakes whose game has not been paid out yet: the money currently engaged in replay games. */
+/** Whether the ledger holds a line of that kind for that game. */
+function hasLine(entries: readonly WalletEntry[], kind: WalletEntry["kind"], sessionId: string): boolean {
+  return entries.some((entry) => entry.kind === kind && entry.sessionId === sessionId);
+}
+
+/**
+ * Stakes that are still open: the money currently engaged in replay games.
+ * A stake is closed by the payout of its game, or by its refund when the game was erased.
+ */
 export function openStakes(entries: readonly WalletEntry[]): WalletEntry[] {
-  const paid = new Set<string>();
+  const closed = new Set<string>();
   for (const entry of entries) {
-    if (entry.kind === "payout" && entry.sessionId !== undefined) paid.add(entry.sessionId);
+    if ((entry.kind === "payout" || entry.kind === "refund") && entry.sessionId !== undefined) closed.add(entry.sessionId);
   }
   return entries.filter(
-    (entry) => entry.kind === "stake" && entry.sessionId !== undefined && !paid.has(entry.sessionId),
+    (entry) => entry.kind === "stake" && entry.sessionId !== undefined && !closed.has(entry.sessionId),
   );
 }
 
@@ -92,9 +101,7 @@ export function walletStake(entries: readonly WalletEntry[], request: StakeReque
   const amountEur = roundToCents(request.amountEur);
   if (amountEur < WALLET_MIN_STAKE_EUR) return { ok: false, reason: "below_minimum" };
   if (toCents(amountEur) > toCents(walletBalance(entries))) return { ok: false, reason: "insufficient_balance" };
-  if (entries.some((entry) => entry.kind === "stake" && entry.sessionId === request.sessionId)) {
-    return { ok: false, reason: "already_staked" };
-  }
+  if (hasLine(entries, "stake", request.sessionId)) return { ok: false, reason: "already_staked" };
   return append(entries, { kind: "stake", amountEur: -amountEur, at: request.at, sessionId: request.sessionId });
 }
 
@@ -107,19 +114,41 @@ export interface PayoutRequest {
 
 /**
  * Credits the final equity of a finished game, rounded to the cent (stake and result come back together).
- * Refused when the game was never staked, or was already paid out.
+ * Refused when the game was never staked, was already paid out, or was erased and its stake refunded.
  */
 export function walletPayout(entries: readonly WalletEntry[], request: PayoutRequest): WalletResult<PayoutRefusal> {
   if (!Number.isFinite(request.equityEur) || request.equityEur < 0) return { ok: false, reason: "invalid_amount" };
-  if (!entries.some((entry) => entry.kind === "stake" && entry.sessionId === request.sessionId)) {
-    return { ok: false, reason: "unknown_session" };
-  }
-  if (entries.some((entry) => entry.kind === "payout" && entry.sessionId === request.sessionId)) {
-    return { ok: false, reason: "already_paid" };
-  }
+  if (!hasLine(entries, "stake", request.sessionId)) return { ok: false, reason: "unknown_session" };
+  if (hasLine(entries, "payout", request.sessionId)) return { ok: false, reason: "already_paid" };
+  if (hasLine(entries, "refund", request.sessionId)) return { ok: false, reason: "already_refunded" };
   return append(entries, {
     kind: "payout",
     amountEur: roundToCents(request.equityEur),
+    at: request.at,
+    sessionId: request.sessionId,
+  });
+}
+
+export interface RefundRequest {
+  at: string;
+  /** The erased game whose stake goes back to the wallet. */
+  sessionId: string;
+}
+
+/**
+ * Gives the stake of a game back in full: the game was erased before its end and nothing of it counts.
+ * The ledger stays append-only: the stake line is kept, and the refund is a line of the opposite amount.
+ * Refused when the game was never staked, was already paid out, or was already refunded.
+ */
+export function walletRefund(entries: readonly WalletEntry[], request: RefundRequest): WalletResult<RefundRefusal> {
+  const stake = entries.find((entry) => entry.kind === "stake" && entry.sessionId === request.sessionId);
+  if (!stake) return { ok: false, reason: "unknown_session" };
+  if (hasLine(entries, "payout", request.sessionId)) return { ok: false, reason: "already_paid" };
+  if (hasLine(entries, "refund", request.sessionId)) return { ok: false, reason: "already_refunded" };
+  // A stake is stored as a debit already rounded to the cent: its opposite is the exact amount to give back.
+  return append(entries, {
+    kind: "refund",
+    amountEur: roundToCents(-stake.amountEur),
     at: request.at,
     sessionId: request.sessionId,
   });

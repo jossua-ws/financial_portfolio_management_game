@@ -3,7 +3,7 @@
  */
 import { useEffect } from "react";
 import { useNavigate, useParams } from "react-router";
-import { Disclaimer, SkipLink, useTitle } from "../components/AppShell.tsx";
+import { Disclaimer, DisclaimerText, SkipLink, useTitle } from "../components/AppShell.tsx";
 import { GameScreen } from "../components/game/GameScreen.tsx";
 import { ButtonLink, ErrorState, Loading, Skeleton } from "../components/ui.tsx";
 import { useEnv, usePaths } from "../lib/env.tsx";
@@ -28,7 +28,8 @@ export function GamePage() {
   // on the game screen, and the player moves on when ready.
   const over = view?.status === "finished" && !reachedEnd;
 
-  useTitle(view?.title ?? "Partie");
+  // A game that no longer exists keeps its last picture in the store: the tab must not keep its name.
+  useTitle(current && unknown ? "Partie introuvable" : (view?.title ?? "Partie"));
 
   useEffect(() => {
     openGame(sessionId, socketFactory);
@@ -55,14 +56,25 @@ export function GamePage() {
     if (over) void navigate(resultPath, { replace: true });
   }, [over, navigate, resultPath]);
 
+  const chartCredit = (
+    <p className="mt-1">
+      Graphique en chandeliers :{" "}
+      <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="text-accent-soft">
+        Lightweight Charts, par TradingView
+      </a>
+      .
+    </p>
+  );
+
   let content;
+  let inGame = false;
   if (current && unknown) {
     content = (
       <div className="p-4 sm:p-0">
         <h1 className="sr-only">Partie</h1>
         <ErrorState
           title="Cette partie est introuvable"
-          detail="Elle n'existe pas ou a été supprimée. Reviens à l'accueil pour reprendre une partie ou en lancer une nouvelle."
+          detail="Elle n'existe pas, ou elle a été arrêtée et effacée : sa mise est alors revenue dans ton porte-monnaie. Reviens à l'accueil pour en lancer une nouvelle."
           action={
             <ButtonLink to={paths.home()} size="compact">
               Retour à l'accueil
@@ -112,7 +124,8 @@ export function GamePage() {
         </Loading>
       );
   } else {
-    content = <GameScreen view={view} />;
+    inGame = true;
+    content = <GameScreen view={view} footnote={<DisclaimerText>{chartCredit}</DisclaimerText>} />;
   }
 
   return (
@@ -121,14 +134,10 @@ export function GamePage() {
       <main id="contenu" className="mx-auto w-full max-w-[1440px] flex-1 sm:px-4 sm:py-4 lg:px-6">
         {content}
       </main>
-      <Disclaimer wide>
-        <p className="mt-1">
-          Graphique en chandeliers :{" "}
-          <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="text-accent-soft">
-            Lightweight Charts, par TradingView
-          </a>
-          .
-        </p>
+      {/* From 640px the game screen carries this text at the end of its right column: nothing must
+          sit under the frame there, or the part that stays in view would be pushed up at the end of the page. */}
+      <Disclaimer wide className={inGame ? "sm:hidden" : undefined}>
+        {chartCredit}
       </Disclaimer>
     </div>
   );

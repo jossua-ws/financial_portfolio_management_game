@@ -98,10 +98,12 @@ export interface CandleChartProps {
   fills: readonly Fill[];
   /** Pending orders on this asset. */
   orders: readonly Order[];
+  /** Where the game screen pins its left part (the `pin` variant), take the height the parent leaves instead of a fixed one. */
+  fill?: boolean;
   className?: string;
 }
 
-export function CandleChart({ instrument, days, bars, fills, orders, className }: CandleChartProps) {
+export function CandleChart({ instrument, days, bars, fills, orders, fill = false, className }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -113,6 +115,8 @@ export function CandleChart({ instrument, days, bars, fills, orders, className }
   const [hover, setHover] = useState<Hover | null>(null);
   /** The period last asked for; null once the player has dragged the chart to a view of their own. */
   const [range, setRange] = useState<RangeId | null>("3m");
+  const rangeRef = useRef<RangeId | null>(range);
+  rangeRef.current = range;
   const [dense, setDense] = useState(false);
   const [helpShown, setHelpShown] = useState(readHelpShown);
   const helpId = useId();
@@ -229,7 +233,25 @@ export function CandleChart({ instrument, days, bars, fills, orders, className }
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
 
+    // When its box gets wider or narrower the chart keeps the width of its candles, so it would show
+    // more or fewer days than the period whose button is pressed: that period is shown again.
+    let width = container.clientWidth;
+    let frame = 0;
+    const resizeObserver = new ResizeObserver(() => {
+      if (container.clientWidth === width) return;
+      width = container.clientWidth;
+      cancelAnimationFrame(frame);
+      // One frame later: the chart has taken its new size by then.
+      frame = requestAnimationFrame(() => {
+        const asked = rangeRef.current;
+        if (chartRef.current === chart && asked !== null) showRange(chart, pointsRef.current, asked);
+      });
+    });
+    resizeObserver.observe(container);
+
     return () => {
+      resizeObserver.disconnect();
+      cancelAnimationFrame(frame);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       chart.unsubscribeCrosshairMove(onCrosshair);
       chart.remove();
@@ -418,7 +440,7 @@ export function CandleChart({ instrument, days, bars, fills, orders, className }
         </div>
       </div>
 
-      <div className="relative">
+      <div className={fill ? "relative pin:min-h-[160px] pin:flex-1" : "relative"}>
         <div
           ref={containerRef}
           tabIndex={0}
@@ -434,7 +456,7 @@ export function CandleChart({ instrument, days, bars, fills, orders, className }
             chartRef.current?.clearCrosshairPosition();
             setHover(null);
           }}
-          className="h-[280px] w-full rounded-control sm:h-[340px] xl:h-[420px]"
+          className={cx("h-[280px] w-full rounded-control sm:h-[340px]", fill ? "pin:absolute pin:inset-0 pin:h-auto" : "xl:h-[420px]")}
         />
         {points.length === 0 ? (
           <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-ink-2">

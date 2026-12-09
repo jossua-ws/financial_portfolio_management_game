@@ -29,8 +29,12 @@ export function useEnv(): AppEnv {
 
 export interface Paths {
   home: () => string;
-  /** Home with the stake step of a preset already open. */
-  play: (presetId: string) => string;
+  /** The page where a game is chosen: proposed periods and a game on a date of one's choice. */
+  play: () => string;
+  /** The same page with the stake step of a proposed period already open. */
+  playPreset: (presetId: string) => string;
+  /** Games played and the game in progress. */
+  games: () => string;
   wallet: () => string;
   game: (sessionId: string) => string;
   result: (sessionId: string) => string;
@@ -39,7 +43,9 @@ export interface Paths {
 export function pathsFor(base: string): Paths {
   return {
     home: () => (base === "" ? "/" : base),
-    play: (presetId) => `${base === "" ? "/" : base}?jouer=${encodeURIComponent(presetId)}`,
+    play: () => `${base}/jouer`,
+    playPreset: (presetId) => `${base}/jouer?jouer=${encodeURIComponent(presetId)}`,
+    games: () => `${base}/mes-parties`,
     wallet: () => `${base}/porte-monnaie`,
     game: (sessionId) => `${base}/partie/${encodeURIComponent(sessionId)}`,
     result: (sessionId) => `${base}/partie/${encodeURIComponent(sessionId)}/resultat`,

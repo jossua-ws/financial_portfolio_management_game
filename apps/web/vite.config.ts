@@ -5,7 +5,12 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 // The API server listens on 3001 in development (see apps/server/src/index.ts).
-const SERVER = "http://127.0.0.1:3001";
+// API_TARGET points this interface at another local instance of the server, e.g. a test instance
+// running on a copy of the database: API_TARGET=http://127.0.0.1:3101. Loopback addresses only.
+const SERVER = process.env.API_TARGET ?? "http://127.0.0.1:3001";
+if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/.test(SERVER)) {
+  throw new Error("API_TARGET must be a local address such as http://127.0.0.1:3101");
+}
 
 // The project path holds spaces and parentheses: fileURLToPath, never `new URL(...).pathname`.
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");

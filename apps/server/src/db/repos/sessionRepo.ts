@@ -1,11 +1,19 @@
 import type { SessionStatus } from "@portfolio-game/engine";
+import type { InstrumentView, SessionKind } from "@portfolio-game/protocol";
 import type { Db } from "../db.ts";
 
 /** A session without its scenario and its state: enough to list games and to route a command. */
 export interface SessionRecord {
   id: string;
-  presetId: string;
+  kind: SessionKind;
+  /** Null for a custom or a quick game. */
+  presetId: string | null;
   title: string;
+  /** First and last day of the period, ISO. Public: the player knows them from the start. */
+  start: string;
+  end: string;
+  /** The instruments of the game, as the client sees them. */
+  instruments: InstrumentView[];
   status: SessionStatus;
   stakeEur: number;
   /** Index of the first playable day in the scenario calendar. */
@@ -43,15 +51,30 @@ export interface SessionRepo {
   scenarioJson(id: string): string | undefined;
   stateJson(id: string): string | undefined;
   saveProgress(id: string, progress: SessionProgress): void;
+  /**
+   * Erases a game: its commands, its result, its scenario and the session itself. The lines of the
+   * wallet ledger are not touched. Several statements: call it inside a transaction.
+   */
+  delete(id: string): void;
 }
 
-const RECORD_COLUMNS = "id, preset_id, title, status, stake_eur, start_index, day_count, day, equity_eur, created_at, finished_at";
+const RECORD_COLUMNS =
+  "id, kind, preset_id, title, start_date, end_date, instruments_json, status, stake_eur, start_index, day_count, day, equity_eur, created_at, finished_at";
+
+function toKind(value: unknown): SessionKind {
+  return value === "custom" || value === "quick" ? value : "preset";
+}
 
 function toRecord(row: Record<string, unknown>): SessionRecord {
   return {
     id: String(row.id),
-    presetId: String(row.preset_id),
+    kind: toKind(row.kind),
+    presetId: row.preset_id === null ? null : String(row.preset_id),
     title: String(row.title),
+    start: String(row.start_date),
+    end: String(row.end_date),
+    // Written by `insert` below, or copied from a scenario by the migration that added the column.
+    instruments: JSON.parse(String(row.instruments_json)) as InstrumentView[],
     status: row.status === "finished" ? "finished" : "active",
     stakeEur: Number(row.stake_eur),
     startIndex: Number(row.start_index),
@@ -64,7 +87,9 @@ function toRecord(row: Record<string, unknown>): SessionRecord {
 }
 
 export function createSessionRepo(db: Db): SessionRepo {
-  const insert = db.prepare(`INSERT INTO sessions (${RECORD_COLUMNS}, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insert = db.prepare(
+    `INSERT INTO sessions (${RECORD_COLUMNS}, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
   const insertScenario = db.prepare("INSERT INTO session_scenarios (session_id, scenario_json) VALUES (?, ?)");
   const selectOne = db.prepare(`SELECT ${RECORD_COLUMNS} FROM sessions WHERE id = ?`);
   const selectActive = db.prepare(`SELECT ${RECORD_COLUMNS} FROM sessions WHERE status = 'active'`);
@@ -74,13 +99,22 @@ export function createSessionRepo(db: Db): SessionRepo {
   const update = db.prepare(
     "UPDATE sessions SET status = ?, day = ?, equity_eur = ?, finished_at = ?, state_json = ? WHERE id = ?",
   );
+  // Children first: each of these tables references `sessions`.
+  const deleteCommands = db.prepare("DELETE FROM commands WHERE session_id = ?");
+  const deleteResult = db.prepare("DELETE FROM results WHERE session_id = ?");
+  const deleteScenario = db.prepare("DELETE FROM session_scenarios WHERE session_id = ?");
+  const deleteSession = db.prepare("DELETE FROM sessions WHERE id = ?");
 
   return {
     insert(session) {
       insert.run(
         session.id,
+        session.kind,
         session.presetId,
         session.title,
+        session.start,
+        session.end,
+        JSON.stringify(session.instruments),
         session.status,
         session.stakeEur,
         session.startIndex,
@@ -114,6 +148,12 @@ export function createSessionRepo(db: Db): SessionRepo {
     },
     saveProgress(id, progress) {
       update.run(progress.status, progress.day, progress.equityEur, progress.finishedAt, progress.stateJson, id);
+    },
+    delete(id) {
+      deleteCommands.run(id);
+      deleteResult.run(id);
+      deleteScenario.run(id);
+      deleteSession.run(id);
     },
   };
 }

@@ -109,11 +109,19 @@ export function tickMessage(
   };
 }
 
+/**
+ * One game in the list. `start` and `end` are the period the game was created for: the player chose
+ * it, or was told it, before the first day. They say when the game ends, never what the prices do.
+ */
 export function sessionSummary(record: SessionRecord): SessionSummary {
   return {
     sessionId: record.id,
+    kind: record.kind,
     presetId: record.presetId,
     title: record.title,
+    start: record.start,
+    end: record.end,
+    instruments: record.instruments,
     status: record.status,
     stakeEur: record.stakeEur,
     daysPlayed: Math.max(0, record.day - record.startIndex + 1),

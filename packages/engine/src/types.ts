@@ -196,7 +196,8 @@ export interface CommandResult {
 }
 
 /** One line of the wallet ledger. The balance is the sum of the amounts. */
-export type WalletEntryKind = "welcome" | "topup" | "stake" | "payout" | "live_buy" | "live_sell";
+/** "refund" gives a stake back in full when an active game is erased. */
+export type WalletEntryKind = "welcome" | "topup" | "stake" | "payout" | "refund" | "live_buy" | "live_sell";
 
 export interface WalletEntry {
   kind: WalletEntryKind;

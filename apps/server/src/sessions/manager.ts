@@ -1,6 +1,6 @@
 /**
- * Replay games: creation, commands, end of game. A game is the engine's reducer over a frozen
- * scenario; all of its state lives in SQLite, so a restart loses nothing.
+ * Replay games: creation, commands, end of game, erasure. A game is the engine's reducer over a
+ * frozen scenario; all of its state lives in SQLite, so a restart loses nothing.
  *
  * node:sqlite is synchronous and a command is handled without yielding, inside one transaction:
  * commands can never interleave, and what is answered is what was stored.
@@ -13,7 +13,17 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Command, Scenario, SessionState, StakeRefusal, WalletResult } from "@portfolio-game/engine";
-import { applyCommand, computeMetrics, createAccount, createSession, roundToCents, walletPayout, walletStake } from "@portfolio-game/engine";
+import {
+  applyCommand,
+  computeMetrics,
+  createAccount,
+  createSession,
+  roundToCents,
+  ScenarioBuildError,
+  walletPayout,
+  walletRefund,
+  walletStake,
+} from "@portfolio-game/engine";
 import type {
   ClientMessage,
   CreateSessionBody,
@@ -24,6 +34,8 @@ import type {
   SessionSummary,
   SessionView,
 } from "@portfolio-game/protocol";
+import type { AvailabilityReader, MarketAvailability } from "../data/availability.ts";
+import { fxCarryDaysForGame } from "../data/availability.ts";
 import type { ScenarioRequest } from "../data/barCache.ts";
 import type { Db } from "../db/db.ts";
 import { withTransaction } from "../db/db.ts";
@@ -32,9 +44,11 @@ import type { ResultRepo } from "../db/repos/resultRepo.ts";
 import type { SessionRecord, SessionRepo } from "../db/repos/sessionRepo.ts";
 import type { WalletRepo } from "../db/repos/walletRepo.ts";
 import { ApiFailure } from "../http/errors.ts";
+import type { GamePlan } from "./newGame.ts";
+import { drawQuickGame, marketNotLoaded, planCustomGame, planPresetGame, quickGameStarts } from "./newGame.ts";
 import type { ScenarioPreset } from "./presets.ts";
-import { FEE_RATE, findPreset } from "./presets.ts";
-import { accountView, ackMessage, resultMetrics, sessionSummary, sessionView, tickMessage } from "./views.ts";
+import { FEE_RATE } from "./presets.ts";
+import { accountView, ackMessage, instrumentView, resultMetrics, sessionSummary, sessionView, tickMessage } from "./views.ts";
 
 /** Loads the frozen scenario of a game. Injected: the real one reads the bar cache, tests build theirs. */
 export type ScenarioLoader = (request: ScenarioRequest) => Promise<Scenario>;
@@ -42,9 +56,23 @@ export type ScenarioLoader = (request: ScenarioRequest) => Promise<Scenario>;
 /** A WebSocket message that changes a game: everything but `hello`. */
 export type CommandMessage = Exclude<ClientMessage, { t: "hello" }>;
 
+/** How many times a quick game is drawn again when the history cannot make the one that came out. */
+export const QUICK_GAME_DRAWS = 10;
+
 export interface SessionManager {
-  /** Stakes the wallet and starts a game. Throws an ApiFailure when it is refused. */
+  /**
+   * Stakes the wallet and starts a game: a preset, a custom game, or a quick game drawn here.
+   * Throws an ApiFailure when it is refused; nothing is staked then.
+   */
   create(body: CreateSessionBody): Promise<CreateSessionResponse>;
+  /**
+   * Stops an active game and erases it: the stake goes back to the wallet in full and nothing of the
+   * game is kept, in one transaction. Returns what was given back.
+   * Throws an ApiFailure: 404 for an unknown game, 409 for a game that is already finished.
+   */
+  discard(sessionId: string): { refundedEur: number };
+  /** Calls `listener` with the id of every game that is erased, once it is gone. */
+  onDiscard(listener: (sessionId: string) => void): void;
   /** Most recent first. */
   list(): SessionSummary[];
   /** Throws an ApiFailure (404) for an unknown game. */
@@ -73,6 +101,10 @@ export interface SessionManagerDeps {
   loadScenario: ScenarioLoader;
   now: () => Date;
   presets: readonly ScenarioPreset[];
+  /** What custom and quick games can be built from. */
+  availability: AvailabilityReader;
+  /** The source of the quick game's draws: numbers in [0, 1). */
+  random: () => number;
 }
 
 const PROTOCOL_ERRORS: Record<ProtocolError, string> = {
@@ -97,8 +129,29 @@ const STAKE_REFUSALS: Record<StakeRefusal, () => ApiFailure> = {
   already_staked: () => new ApiFailure(409, "already_staked", "Cette partie a déjà été financée."),
 };
 
+/**
+ * What a socket that follows a game is told when that game is erased. Sent without being asked for,
+ * hence without a command id: the game it was showing no longer exists.
+ */
+export function sessionDiscardedNotice(): ServerMessage {
+  return { t: "error", error: "unknown_session", message: "Cette partie a été arrêtée et effacée." };
+}
+
 function unknownSession(): ApiFailure {
   return new ApiFailure(404, "unknown_session", "Cette partie n'existe pas.");
+}
+
+/**
+ * The scenario of a game could not be loaded. Either the prices could not be fetched (offline, a
+ * provider that does not answer), or they were, and cannot make a fair scenario. The cause is for
+ * the log; the player is told which of the two it is, and what to do about it.
+ */
+function scenarioUnavailable(cause: unknown): ApiFailure {
+  const message =
+    cause instanceof ScenarioBuildError
+      ? "Les cours de cette période sont incomplets : cette partie ne peut pas être lancée. Essaies-en une autre."
+      : "Impossible de récupérer les cours de cette période pour le moment. Vérifie ta connexion à Internet, puis réessaie.";
+  return new ApiFailure(503, "scenario_unavailable", message, { cause });
 }
 
 /** The figures of a void game: those of a game in which nothing was played. */
@@ -140,7 +193,8 @@ function toCommand(message: CommandMessage): Command {
 }
 
 export function createSessionManager(deps: SessionManagerDeps): SessionManager {
-  const { db, sessions, commands, results, ledger, loadScenario, now, presets } = deps;
+  const { db, sessions, commands, results, ledger, loadScenario, now, presets, availability, random } = deps;
+  const discardListeners: Array<(sessionId: string) => void> = [];
 
   // A scenario never changes once stored: the last one read is kept parsed, so that a game in
   // progress does not parse it again on every command. The state is always read from the database.
@@ -171,9 +225,66 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     return stake;
   }
 
+  /** What the loader is asked for a game. The scenario is the same whatever the kind of game. */
+  function scenarioRequest(plan: GamePlan, stakeEur: number): ScenarioRequest {
+    const request: ScenarioRequest = {
+      id: plan.presetId ?? plan.kind,
+      instrumentIds: plan.instrumentIds,
+      start: plan.start,
+      end: plan.end,
+      feeRate: FEE_RATE,
+      startingCashEur: stakeEur,
+    };
+    // Only a game whose days touch a known hole of the EUR/USD source may carry a fixing for longer.
+    const fxCarryDays = fxCarryDaysForGame(plan.start, plan.end);
+    if (fxCarryDays !== undefined) request.maxFxCarryDays = fxCarryDays;
+    return request;
+  }
+
+  /** Draws quick games until one can be built, a bounded number of times. */
+  async function loadQuickGame(market: MarketAvailability, stakeEur: number): Promise<{ plan: GamePlan; scenario: Scenario }> {
+    let lastCause: unknown;
+    for (let draw = 0; draw < QUICK_GAME_DRAWS; draw++) {
+      const plan = drawQuickGame(market, random);
+      if (!plan) continue;
+      try {
+        return { plan, scenario: await loadScenario(scenarioRequest(plan, stakeEur)) };
+      } catch (cause) {
+        // The history cannot make this very game: another draw may do. Prices that could not be
+        // fetched are another matter: the provider will not answer the next draw either.
+        if (!(cause instanceof ScenarioBuildError)) throw scenarioUnavailable(cause);
+        lastCause = cause;
+      }
+    }
+    throw new ApiFailure(
+      503,
+      "scenario_unavailable",
+      "Le tirage d'une partie rapide n'a rien donné cette fois. Réessaie, ou compose ta partie toi-même.",
+      { cause: lastCause },
+    );
+  }
+
+  /**
+   * What the request asks for: a game that is already decided (a preset, a custom game), or the
+   * history a quick game is to be drawn from. Throws the refusals that depend on the request and on
+   * the known history alone.
+   */
+  function gameAskedFor(body: CreateSessionBody): { plan: GamePlan } | { drawFrom: MarketAvailability } {
+    switch (body.kind) {
+      case "preset":
+        return { plan: planPresetGame(presets, body.presetId) };
+      case "custom":
+        return { plan: planCustomGame(body, availability()) };
+      case "quick": {
+        const market = availability();
+        if (!quickGameStarts(market)) throw marketNotLoaded();
+        return { drawFrom: market };
+      }
+    }
+  }
+
   async function create(body: CreateSessionBody): Promise<CreateSessionResponse> {
-    const preset = findPreset(presets, body.presetId);
-    if (!preset) throw new ApiFailure(404, "unknown_preset", "Ce scénario n'existe pas.");
+    const asked = gameAskedFor(body);
 
     const sessionId = randomUUID();
     // The ledger works in cents: the game starts with exactly what the wallet is debited.
@@ -181,24 +292,17 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     // Refuse early, before a load that may be slow. Checked again below, where it counts.
     stakeFor(sessionId, stakeEur, now().toISOString());
 
-    let scenario: Scenario;
-    try {
-      scenario = await loadScenario({
-        id: preset.id,
-        instrumentIds: preset.instrumentIds,
-        start: preset.start,
-        end: preset.end,
-        feeRate: FEE_RATE,
-        startingCashEur: stakeEur,
-      });
-    } catch (cause) {
-      throw new ApiFailure(
-        503,
-        "scenario_unavailable",
-        "Les données de marché de ce scénario sont indisponibles pour le moment. Réessaie plus tard.",
-        { cause },
-      );
+    let loaded: { plan: GamePlan; scenario: Scenario };
+    if ("plan" in asked) {
+      try {
+        loaded = { plan: asked.plan, scenario: await loadScenario(scenarioRequest(asked.plan, stakeEur)) };
+      } catch (cause) {
+        throw scenarioUnavailable(cause);
+      }
+    } else {
+      loaded = await loadQuickGame(asked.drawFrom, stakeEur);
     }
+    const { plan, scenario } = loaded;
     if (scenario.startingCashEur !== stakeEur || scenario.startIndex >= scenario.days.length) {
       throw new Error(`Scenario ${scenario.id} does not match the game it was loaded for`);
     }
@@ -211,8 +315,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       const stake = stakeFor(sessionId, stakeEur, createdAt);
       sessions.insert({
         id: sessionId,
-        presetId: preset.id,
-        title: preset.title,
+        kind: plan.kind,
+        presetId: plan.presetId,
+        title: plan.title,
+        start: plan.start,
+        end: plan.end,
+        instruments: scenario.instruments.map(instrumentView),
         status: state.status,
         stakeEur,
         startIndex: scenario.startIndex,
@@ -234,6 +342,25 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     const record = sessions.find(sessionId);
     if (!record) throw unknownSession();
     return record;
+  }
+
+  function discard(sessionId: string): { refundedEur: number } {
+    const refundedEur = withTransaction(db, () => {
+      const record = requireSession(sessionId);
+      if (record.status !== "active") {
+        throw new ApiFailure(409, "session_not_active", "Cette partie est déjà terminée : seule une partie en cours peut être arrêtée et effacée.");
+      }
+      // The ledger stays append-only: the stake line is kept and a line of the opposite amount is added.
+      const refund = walletRefund(ledger.entries(), { at: now().toISOString(), sessionId });
+      if (!refund.ok) throw new Error(`Refund of session ${sessionId} refused: ${refund.reason}`);
+      ledger.append(refund.entry);
+      // Nothing of the game counts: its commands, its scenario and the session itself are deleted.
+      sessions.delete(sessionId);
+      return refund.entry.amountEur;
+    });
+    if (parsedScenario?.sessionId === sessionId) parsedScenario = undefined;
+    for (const listener of discardListeners) listener(sessionId);
+    return { refundedEur };
   }
 
   /**
@@ -339,7 +466,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
 
   return {
     create,
+    discard,
     execute,
+    onDiscard(listener) {
+      discardListeners.push(listener);
+    },
     list() {
       return sessions.list().map(sessionSummary);
     },
@@ -359,7 +490,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
         summary: sessionSummary(record),
         metrics: stored.metrics,
         payoutEur: stored.payoutEur,
-        instruments: scenario.instruments.map(({ id, name, assetClass, quoteCcy }) => ({ id, name, assetClass, quoteCcy })),
+        instruments: scenario.instruments.map(instrumentView),
         // Cut at the day the game ended on: an abandoned game never reveals what came next.
         days: scenario.days.slice(0, state.day + 1),
         startIndex: scenario.startIndex,

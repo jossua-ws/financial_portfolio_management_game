@@ -8,6 +8,7 @@ import {
   roundToCents,
   walletBalance,
   walletPayout,
+  walletRefund,
   walletStake,
   walletTopUp,
 } from "./wallet.ts";
@@ -186,6 +187,60 @@ describe("walletPayout", () => {
   it.each([-0.01, Number.NaN, Number.POSITIVE_INFINITY])("refuses the equity %s", (equityEur) => {
     expect(walletPayout(staked, { equityEur, at: AT, sessionId: "s1" })).toEqual({ ok: false, reason: "invalid_amount" });
   });
+
+  it("refuses to pay a game that was erased and refunded", () => {
+    const refunded = accepted(walletRefund(staked, { at: AT, sessionId: "s1" })).entries;
+    expect(walletPayout(refunded, { equityEur: 1_100, at: AT, sessionId: "s1" })).toEqual({ ok: false, reason: "already_refunded" });
+  });
+});
+
+describe("walletRefund", () => {
+  const LATER = "2026-12-08T11:30:00.000Z";
+  const staked = accepted(walletStake([welcome], { amountEur: 1_234.56, at: AT, sessionId: "s1" })).entries;
+
+  it("gives the stake back in full with a new line, and keeps the stake line", () => {
+    const ledger = deepFreeze([...staked]);
+    const result = accepted(walletRefund(ledger, { at: LATER, sessionId: "s1" }));
+    expect(result.entry).toEqual({ kind: "refund", amountEur: 1_234.56, at: LATER, sessionId: "s1" });
+    expect(result.entries).toEqual([...staked, result.entry]);
+    expect(result.balanceEur).toBe(10_000);
+    expect(ledger).toHaveLength(2);
+  });
+
+  it("gives back exactly what was debited, to the cent, whatever was asked for", () => {
+    const rounded = accepted(walletStake([welcome], { amountEur: 333.335, at: AT, sessionId: "s1" }));
+    expect(rounded.entry.amountEur).toBe(-333.34);
+    const result = accepted(walletRefund(rounded.entries, { at: LATER, sessionId: "s1" }));
+    expect(result.entry.amountEur).toBe(333.34);
+    expect(result.balanceEur).toBe(10_000);
+  });
+
+  it("closes the stake: nothing is engaged any more, and the wallet can be topped up and staked again", () => {
+    const refunded = accepted(walletRefund(staked, { at: LATER, sessionId: "s1" })).entries;
+    expect(openStakes(refunded)).toEqual([]);
+    expect(accepted(walletTopUp(refunded, { amountEur: 100, at: LATER })).balanceEur).toBe(10_100);
+    expect(accepted(walletStake(refunded, { amountEur: 10_000, at: LATER, sessionId: "s2" })).balanceEur).toBe(0);
+  });
+
+  it("refuses a game that was never staked", () => {
+    expect(walletRefund(staked, { at: LATER, sessionId: "other" })).toEqual({ ok: false, reason: "unknown_session" });
+    expect(walletRefund([welcome], { at: LATER, sessionId: "s1" })).toEqual({ ok: false, reason: "unknown_session" });
+  });
+
+  it("refuses to refund the same game twice", () => {
+    const refunded = accepted(walletRefund(staked, { at: LATER, sessionId: "s1" })).entries;
+    expect(walletRefund(refunded, { at: LATER, sessionId: "s1" })).toEqual({ ok: false, reason: "already_refunded" });
+  });
+
+  it("refuses to refund a game that was played to its end and paid out", () => {
+    const paid = accepted(walletPayout(staked, { equityEur: 900, at: LATER, sessionId: "s1" })).entries;
+    expect(walletRefund(paid, { at: LATER, sessionId: "s1" })).toEqual({ ok: false, reason: "already_paid" });
+  });
+
+  it("does not let an erased game be staked again under the same id", () => {
+    const refunded = accepted(walletRefund(staked, { at: LATER, sessionId: "s1" })).entries;
+    expect(walletStake(refunded, { amountEur: 100, at: LATER, sessionId: "s1" })).toEqual({ ok: false, reason: "already_staked" });
+  });
 });
 
 describe("openStakes", () => {
@@ -195,5 +250,14 @@ describe("openStakes", () => {
     const paid = accepted(walletPayout(second.entries, { equityEur: 900, at: AT, sessionId: "s1" }));
     expect(openStakes(paid.entries)).toEqual([second.entry]);
     expect(walletBalance(paid.entries)).toBe(10_000 - 1_000 - 500 + 900);
+  });
+
+  it("leaves out a stake that was refunded, and keeps the others", () => {
+    const first = accepted(walletStake([welcome], { amountEur: 1_000, at: AT, sessionId: "s1" }));
+    const second = accepted(walletStake(first.entries, { amountEur: 500, at: AT, sessionId: "s2" }));
+    const refunded = accepted(walletRefund(second.entries, { at: AT, sessionId: "s1" }));
+    expect(openStakes(refunded.entries)).toEqual([second.entry]);
+    expect(walletBalance(refunded.entries)).toBe(10_000 - 500);
+    expect(walletTopUp(refunded.entries, { amountEur: 100, at: AT })).toEqual({ ok: false, reason: "game_active" });
   });
 });

@@ -26,6 +26,9 @@ function sampleBackend(): FakeBackend {
   const profile: SampleProfile = params.get("profil") === "nouveau" ? "nouveau" : "joueur";
   const latency = Number(params.get("latence"));
   backend = new FakeBackend(profile, Number.isFinite(latency) && latency > 0 ? Math.min(latency, 10_000) : 40);
+  // ?creation=3000 makes launching a game take that long, like a first download of prices.
+  const creation = Number(params.get("creation"));
+  if (Number.isFinite(creation) && creation > 0) backend.creationDelayMs = Math.min(creation, 20_000);
   return backend;
 }
 

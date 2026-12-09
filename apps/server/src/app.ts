@@ -10,6 +10,8 @@
 import { fastifyWebsocket } from "@fastify/websocket";
 import { fastify } from "fastify";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { AvailabilityReader } from "./data/availability.ts";
+import { createAvailabilityReader } from "./data/availability.ts";
 import type { Db } from "./db/db.ts";
 import { createCommandRepo } from "./db/repos/commandRepo.ts";
 import { createResultRepo } from "./db/repos/resultRepo.ts";
@@ -29,11 +31,17 @@ import { PRESETS } from "./sessions/presets.ts";
 import { createWalletService } from "./wallet/service.ts";
 import { MAX_WS_PAYLOAD_BYTES, registerGateway } from "./ws/gateway.ts";
 
-/** Largest request body accepted, in bytes. The two POST bodies of the API are a few dozen bytes. */
+/** Largest request body accepted, in bytes. The POST bodies of the API are a few hundred bytes at most. */
 export const MAX_BODY_BYTES = 16 * 1024;
 
 /** Methods that never change anything here. Every other method is treated as state-changing. */
 const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * State-changing methods that carry no body here, hence no content type to check. A page cannot send
+ * them with a form, and a cross-origin script needs a preflight for them, which gets no CORS header.
+ */
+const BODILESS_METHODS: ReadonlySet<string> = new Set(["DELETE"]);
 
 export interface AppDeps {
   /** An open database with the migrations applied. The caller closes it, after closing the app. */
@@ -42,6 +50,13 @@ export interface AppDeps {
   now: () => Date;
   /** Defaults to the sandbox presets of milestone 1. */
   presets?: readonly ScenarioPreset[];
+  /**
+   * What custom and quick games can be built from. Defaults to what the bar cache of `db` holds,
+   * read with the same clock. It must describe the history `loadScenario` reads from.
+   */
+  availability?: AvailabilityReader;
+  /** The source of the quick game's draws, in [0, 1). Defaults to Math.random. */
+  random?: () => number;
   /**
    * Exact origins allowed to change anything and to open the WebSocket (see `parseAllowedOrigins`).
    * Defaults to the Vite development server. Every entry must be an http:// origin of this machine.
@@ -97,7 +112,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const changesState = !SAFE_METHODS.has(request.method);
     if ((changesState || request.ws) && !isAllowedOrigin(request.headers.origin, allowedOrigins)) throw FAILURES.forbiddenOrigin();
     // A cross-site form can post text/plain without a preflight; it cannot post JSON.
-    if (changesState && !isJsonContentType(request.headers["content-type"])) throw FAILURES.unsupportedMediaType();
+    const carriesBody = changesState && !BODILESS_METHODS.has(request.method);
+    if (carriesBody && !isJsonContentType(request.headers["content-type"])) throw FAILURES.unsupportedMediaType();
   });
 
   app.setErrorHandler((error: unknown, request, reply) => {
@@ -111,6 +127,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.code(failure.statusCode).send(apiError(failure.code, failure.message));
   });
 
+  const availability = deps.availability ?? createAvailabilityReader({ db, now: () => now().getTime() });
   const ledger = createWalletRepo(db);
   const sessions = createSessionRepo(db);
   const wallet = createWalletService({ db, ledger, sessions, now });
@@ -123,15 +140,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     loadScenario,
     now,
     presets,
+    availability,
+    random: deps.random ?? Math.random,
   });
 
   wallet.ensureWelcome();
 
   registerHealthRoutes(app);
-  registerUniverseRoutes(app);
+  registerUniverseRoutes(app, availability);
   registerPresetRoutes(app, presets);
   registerWalletRoutes(app, wallet);
-  registerSessionRoutes(app, manager);
+  registerSessionRoutes(app, manager, wallet);
   registerGateway(app, manager);
 
   return app;

@@ -5,27 +5,35 @@ import type {
   ApiErrorCode,
   CreateSessionBody,
   CreateSessionResponse,
+  DiscardSessionResponse,
   PresetsResponse,
   SessionResultResponse,
   SessionsResponse,
   TopUpBody,
+  UniverseResponse,
   WalletResponse,
 } from "@portfolio-game/protocol";
 
 export const API_PATHS = {
   presets: "/api/presets",
+  universe: "/api/universe",
   wallet: "/api/wallet",
   topUp: "/api/wallet/topup",
   sessions: "/api/sessions",
+  session: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}`,
   result: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}/result`,
 } as const;
 
 export interface ApiClient {
   getPresets(): Promise<PresetsResponse>;
+  /** What a custom game can be built from: the assets, and the dates a game may cover. */
+  getUniverse(): Promise<UniverseResponse>;
   getWallet(): Promise<WalletResponse>;
   topUp(body: TopUpBody): Promise<WalletResponse>;
   getSessions(): Promise<SessionsResponse>;
   createSession(body: CreateSessionBody): Promise<CreateSessionResponse>;
+  /** Stops an active game and erases it: the stake comes back in full and the game leaves the history. */
+  discardSession(sessionId: string): Promise<DiscardSessionResponse>;
   getResult(sessionId: string): Promise<SessionResultResponse>;
 }
 
@@ -106,10 +114,12 @@ function post<T>(path: string, payload: unknown): Promise<T> {
 
 export const httpApi: ApiClient = {
   getPresets: () => request(API_PATHS.presets),
+  getUniverse: () => request(API_PATHS.universe),
   getWallet: () => request(API_PATHS.wallet),
   topUp: (body) => post(API_PATHS.topUp, body),
   getSessions: () => request(API_PATHS.sessions),
   createSession: (body) => post(API_PATHS.sessions, body),
+  discardSession: (sessionId) => request(API_PATHS.session(sessionId), { method: "DELETE" }),
   getResult: (sessionId) => request(API_PATHS.result(sessionId)),
 };
 

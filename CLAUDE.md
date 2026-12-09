@@ -4,6 +4,8 @@ Application web locale, en français : le joueur gère un portefeuille avec de l
 
 Le plan validé de la V1 est dans `docs/plan-v1.md` : décisions, règles du moteur, architecture, jalons et critères de validation. Le lire avant toute modification.
 
+L'état d'avancement est dans `docs/rapport-jalon-1.md` : ce qui est livré, les décisions prises, les limites connues, ce qui reste à faire et les pièges d'outillage. Le mettre à jour à la fin de chaque jalon.
+
 ## Notification sonore
 
 Un hook dans `.claude/settings.json` joue un son Windows à la fin de chaque réponse (`Stop`) et quand une intervention est attendue (`Notification`, questions et validation de plan). Ne pas le retirer ; s'il ne se déclenche pas, ouvrir `/hooks` une fois pour recharger la configuration.
@@ -44,7 +46,8 @@ Un hook dans `.claude/settings.json` joue un son Windows à la fin de chaque ré
 - `npm run typecheck` : vérification des types des quatre modules.
 - `npm run data:prefetch -w @portfolio-game/server` : remplir le cache des cours (ajouter `-- --refresh` après une division d'action).
 - `npm run data:check -w @portfolio-game/server` : vérifier que Yahoo Finance et Binance répondent.
-- `npm run data:reset-game -w @portfolio-game/server` : effacer parties et porte-monnaie en gardant les cours (serveur arrêté).
+- `npm run data:reset-game -w @portfolio-game/server` : effacer parties et porte-monnaie en gardant les cours (serveur arrêté). Ne jamais le lancer sur la base de l'utilisateur sans son accord : elle contient ses parties.
+- Essais sans toucher aux données de l'utilisateur : serveur sur une copie de la base (`PORT=3101 DB_PATH=<copie> ALLOWED_ORIGINS=http://127.0.0.1:4173`) et interface en `vite preview` sur 4173 avec `API_TARGET=http://127.0.0.1:3101` (détail dans `docs/rapport-jalon-1.md`).
 
 ## Sécurité du serveur local
 

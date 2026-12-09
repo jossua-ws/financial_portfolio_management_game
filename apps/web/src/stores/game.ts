@@ -11,7 +11,8 @@
  */
 import { create } from "zustand";
 import type { Order, OrderRequest, OrderType, RejectReason, SessionEvent, Side } from "@portfolio-game/engine";
-import type { ProtocolError, ServerMessage, SessionView } from "@portfolio-game/protocol";
+import type { ProtocolError, ServerMessage, SessionView, WalletResponse } from "@portfolio-game/protocol";
+import type { ApiClient } from "../lib/api.ts";
 import { CANCEL_MESSAGES, fillSentence, orderKindLabel } from "../lib/labels.ts";
 import { formatPrice } from "../lib/format.ts";
 import { applyTick, instrumentOf, withAccount } from "../lib/sessionView.ts";
@@ -136,6 +137,8 @@ let clockTimer: ReturnType<typeof setTimeout> | null = null;
 let watchdog: ReturnType<typeof setTimeout> | null = null;
 let lastAdvanceAt = Number.NEGATIVE_INFINITY;
 let feedSeq = 0;
+/** The request to erase a game that is on its way, and whether the server's notice on the socket came first. */
+let discarding: { sessionId: string; noticed: boolean } | null = null;
 
 /** Commands sent and not answered yet, in the order they were first sent. */
 const pending = new Map<string, Pending>();
@@ -372,6 +375,12 @@ function handleError(error: ProtocolError, cmdId: string | undefined): void {
   if (answered !== undefined) forget(answered);
 
   if (error === "unknown_session") {
+    if (discarding !== null && discarding.sessionId === useGame.getState().sessionId) {
+      // The player is erasing this very game: the answer to that request says what comes next.
+      discarding.noticed = true;
+      dispose();
+      return;
+    }
     useGame.setState({ unknown: true, playing: false });
     dispose();
     return;
@@ -573,6 +582,39 @@ export function finishGame(): Promise<CommandOutcome> {
   if (outcome) return outcome;
   useGame.setState({ finishing: false });
   return Promise.resolve(OFFLINE);
+}
+
+export type DiscardOutcome = { ok: true; refundedEur: number; wallet: WalletResponse } | { ok: false; error: unknown };
+
+/**
+ * Stops an active game and erases it: the stake comes back in full, the game leaves the history.
+ * This goes through the REST API, not the socket. When the erased game is the one on screen, its
+ * clock is stopped first and its connection is let go once the server has confirmed, so that the
+ * client never keeps talking to a game that no longer exists.
+ *
+ * The server also tells every socket attached to the game that it is gone, and that notice can
+ * arrive before the answer to this request: while the request is on its way, the notice is noted
+ * and the answer alone decides what the player sees next.
+ */
+export async function discardGame(api: Pick<ApiClient, "discardSession">, sessionId: string): Promise<DiscardOutcome> {
+  const onScreen = useGame.getState().sessionId === sessionId;
+  if (onScreen) pause();
+  const request = { sessionId, noticed: false };
+  discarding = request;
+  try {
+    const { refundedEur, wallet } = await api.discardSession(sessionId);
+    if (useGame.getState().sessionId === sessionId) {
+      dispose();
+      useGame.setState({ ...INITIAL, speed: useGame.getState().speed });
+    }
+    return { ok: true, refundedEur, wallet };
+  } catch (error) {
+    // The game is gone all the same (the server said so on the socket) and only the answer was lost: the screen says so.
+    if (request.noticed && useGame.getState().sessionId === sessionId) useGame.setState({ unknown: true, playing: false });
+    return { ok: false, error };
+  } finally {
+    if (discarding === request) discarding = null;
+  }
 }
 
 /** Shows an asset. The ticket goes back to buying when the player holds none of it: there is nothing to sell. */

@@ -6,8 +6,10 @@ import { Suspense, lazy } from "react";
 import { BrowserRouter, Outlet, Route, Routes } from "react-router";
 import { AppShell } from "./components/AppShell.tsx";
 import { AppProviders, realEnv } from "./lib/env.tsx";
+import { GamesPage } from "./pages/Games.tsx";
 import { HomePage } from "./pages/Home.tsx";
 import { NotFoundPage } from "./pages/NotFound.tsx";
+import { PlayPage } from "./pages/Play.tsx";
 import { ResultPage } from "./pages/Result.tsx";
 import { WalletPage } from "./pages/Wallet.tsx";
 
@@ -30,6 +32,8 @@ function screens() {
     <>
       <Route element={<AppShell />}>
         <Route index element={<HomePage />} />
+        <Route path="jouer" element={<PlayPage />} />
+        <Route path="mes-parties" element={<GamesPage />} />
         <Route path="porte-monnaie" element={<WalletPage />} />
         <Route path="partie/:sessionId/resultat" element={<ResultPage />} />
         <Route path="*" element={<NotFoundPage />} />

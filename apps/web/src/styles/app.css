@@ -6,6 +6,13 @@
 /* Charter sizes (42px buttons, 38px fields) apply with a mouse; touch screens and phones keep 44px targets. */
 @custom-variant desk (@media (min-width: 640px) and (pointer: fine));
 
+/*
+ * The game screen pins its left part (market, charts) under the bar while the right column scrolls.
+ * That needs two columns and a window tall enough to hold the pinned part: under that (a phone held
+ * sideways, a very short window) the page simply scrolls.
+ */
+@custom-variant pin (@media (min-width: 640px) and (min-height: 640px));
+
 @layer base {
   :root {
     /* The canvas charts read these from script; declaring them here keeps every token in the stylesheet. */

@@ -5,9 +5,9 @@
  * The series only borrow the shape of early 2020 (a calm start, a fall, a recovery) so that the
  * screens have something worth looking at. They are not real quotes.
  */
-import { buildScenario } from "@portfolio-game/engine";
-import type { DatedBar, Instrument, Scenario } from "@portfolio-game/engine";
-import type { ScenarioPresetView } from "@portfolio-game/protocol";
+import { DEFAULT_WARMUP_BARS, buildScenario } from "@portfolio-game/engine";
+import type { DatedBar, Scenario } from "@portfolio-game/engine";
+import type { ScenarioPresetView, UniverseInstrumentView, UniverseResponse } from "@portfolio-game/protocol";
 
 /** mulberry32: small and fully determined by its seed. */
 export function createRng(seed: number): () => number {
@@ -50,13 +50,19 @@ interface SeriesSpec {
   /** Closed on weekends and on these dates. Null: trades every day. */
   holidays: readonly string[] | null;
   phases: readonly Phase[];
+  /** First day the asset is quoted; the whole sample range when absent. */
+  listedFrom?: string;
 }
 
-function generate(spec: SeriesSpec, from: string, to: string): DatedBar[] {
+/** The sample knows prices from DATA_FROM to DATA_TO; the last phase of a series runs to the end. */
+const DATA_FROM = "2018-01-02";
+const DATA_TO = "2020-12-31";
+
+function generate(spec: SeriesSpec): DatedBar[] {
   const rng = createRng(spec.seed);
   const bars: DatedBar[] = [];
   let previous = spec.startPrice;
-  for (const date of isoDays(from, to)) {
+  for (const date of isoDays(spec.listedFrom ?? DATA_FROM, DATA_TO)) {
     if (spec.holidays !== null && (isWeekend(date) || spec.holidays.includes(date))) continue;
     const phase = spec.phases.find((candidate) => date <= candidate.until) ?? spec.phases.at(-1);
     if (!phase) continue;
@@ -70,46 +76,62 @@ function generate(spec: SeriesSpec, from: string, to: string): DatedBar[] {
   return bars;
 }
 
-const HISTORY_FROM = "2018-12-17";
-const START = "2020-01-02";
-const END = "2020-06-30";
-
 const PARIS_HOLIDAYS = ["2019-01-01", "2019-04-19", "2019-04-22", "2019-05-01", "2019-12-25", "2020-01-01", "2020-04-10", "2020-04-13", "2020-05-01"];
 const NEW_YORK_HOLIDAYS = ["2019-01-01", "2019-04-19", "2019-07-04", "2019-11-28", "2019-12-25", "2020-01-01", "2020-01-20", "2020-04-10", "2020-05-25"];
 
 const STOCK_PHASES: Phase[] = [
+  { until: "2018-12-31", drift: 0.0002, noise: 0.015 },
   { until: "2019-12-31", drift: 0.0008, noise: 0.016 },
   { until: "2020-02-19", drift: 0.0012, noise: 0.014 },
   { until: "2020-03-18", drift: -0.019, noise: 0.045 },
   { until: "2020-06-30", drift: 0.0058, noise: 0.026 },
+  { until: DATA_TO, drift: 0.0011, noise: 0.018 },
 ];
 
 const CRYPTO_PHASES: Phase[] = [
+  { until: "2018-12-15", drift: -0.0035, noise: 0.04 },
   { until: "2019-06-25", drift: 0.0058, noise: 0.04 },
   { until: "2019-12-31", drift: -0.0022, noise: 0.034 },
   { until: "2020-02-14", drift: 0.0075, noise: 0.03 },
   { until: "2020-03-16", drift: -0.022, noise: 0.07 },
   { until: "2020-06-30", drift: 0.0062, noise: 0.036 },
+  { until: DATA_TO, drift: 0.004, noise: 0.034 },
 ];
 
-export const SAMPLE_INSTRUMENTS: Instrument[] = [
-  { id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" },
-  { id: "AAPL", name: "Apple", assetClass: "stock_us", quoteCcy: "USD" },
-  { id: "BTCUSDT", name: "Bitcoin", assetClass: "crypto", quoteCcy: "USD" },
+interface SampleAsset extends Omit<UniverseInstrumentView, "playableFrom"> {
+  spec: SeriesSpec;
+}
+
+const ASSETS: readonly SampleAsset[] = [
+  { id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR", spec: { seed: 20200102, startPrice: 245, holidays: PARIS_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "TTE.PA", name: "TotalEnergies", assetClass: "stock_fr", quoteCcy: "EUR", spec: { seed: 19240328, startPrice: 46, holidays: PARIS_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "AIR.PA", name: "Airbus", assetClass: "stock_fr", quoteCcy: "EUR", spec: { seed: 19701218, startPrice: 84, holidays: PARIS_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "AAPL", name: "Apple", assetClass: "stock_us", quoteCcy: "USD", spec: { seed: 19760401, startPrice: 39, holidays: NEW_YORK_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "MSFT", name: "Microsoft", assetClass: "stock_us", quoteCcy: "USD", spec: { seed: 19750404, startPrice: 82, holidays: NEW_YORK_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "NVDA", name: "Nvidia", assetClass: "stock_us", quoteCcy: "USD", spec: { seed: 19930405, startPrice: 4.6, holidays: NEW_YORK_HOLIDAYS, phases: STOCK_PHASES } },
+  { id: "BTCUSDT", name: "Bitcoin", assetClass: "crypto", quoteCcy: "USD", spec: { seed: 20090103, startPrice: 12800, holidays: null, phases: CRYPTO_PHASES } },
+  // Listed late on purpose: it shows an asset that cannot be picked yet for most start dates.
+  { id: "SOLUSDT", name: "Solana", assetClass: "crypto", quoteCcy: "USD", spec: { seed: 20200316, startPrice: 0.9, holidays: null, phases: CRYPTO_PHASES, listedFrom: "2019-09-02" } },
 ];
 
-const SPECS: Record<string, SeriesSpec> = {
-  "MC.PA": { seed: 20200102, startPrice: 262, holidays: PARIS_HOLIDAYS, phases: STOCK_PHASES },
-  AAPL: { seed: 19760401, startPrice: 41.5, holidays: NEW_YORK_HOLIDAYS, phases: STOCK_PHASES },
-  BTCUSDT: { seed: 20090103, startPrice: 3650, holidays: null, phases: CRYPTO_PHASES },
-};
+const barsCache = new Map<string, DatedBar[]>();
+
+function barsOf(id: string): DatedBar[] {
+  let bars = barsCache.get(id);
+  if (!bars) {
+    const asset = ASSETS.find((candidate) => candidate.id === id);
+    bars = asset ? generate(asset.spec) : [];
+    barsCache.set(id, bars);
+  }
+  return bars;
+}
 
 /** EUR per 1 USD, weekdays only: the engine carries the fixing over the weekend. */
-function generateFx(from: string, to: string): Record<string, number> {
+function generateFx(): Record<string, number> {
   const rng = createRng(19990104);
   const fixings: Record<string, number> = {};
-  let rate = 0.874;
-  for (const date of isoDays(from, to)) {
+  let rate = 0.83;
+  for (const date of isoDays(DATA_FROM, DATA_TO)) {
     if (isWeekend(date)) continue;
     rate *= 1 + (rng() - 0.5) * 0.006 + (date < "2020-03-20" ? 0.00012 : -0.00025);
     fixings[date] = rate;
@@ -117,50 +139,60 @@ function generateFx(from: string, to: string): Record<string, number> {
   return fixings;
 }
 
+let fxCache: Record<string, number> | null = null;
+
 export const SAMPLE_FEE_RATE = 0.001;
+
+/** What a custom game can be built from, as GET /api/universe answers it. */
+export function sampleUniverse(): UniverseResponse {
+  const instruments: UniverseInstrumentView[] = ASSETS.map(({ spec: _spec, ...instrument }) => {
+    // Playable once the warm-up history exists: the date of the bar that has 250 bars before it.
+    const first = barsOf(instrument.id)[DEFAULT_WARMUP_BARS];
+    return { ...instrument, playableFrom: first?.date ?? DATA_TO };
+  });
+  const earliestStart = instruments.reduce((earliest, instrument) => (instrument.playableFrom < earliest ? instrument.playableFrom : earliest), DATA_TO);
+  return { instruments, earliestStart, latestEnd: DATA_TO };
+}
+
+function instrumentsOf(ids: readonly string[]): UniverseInstrumentView[] {
+  const universe = sampleUniverse().instruments;
+  return ids.flatMap((id) => universe.find((instrument) => instrument.id === id) ?? []);
+}
 
 export const SAMPLE_PRESET: ScenarioPresetView = {
   id: "exemple-2020",
   title: "Premier semestre 2020 (exemple)",
   description: "Une action française, une action américaine et une cryptomonnaie, pendant une chute des marchés puis leur rebond.",
-  instruments: SAMPLE_INSTRUMENTS,
-  start: START,
-  end: END,
+  instruments: instrumentsOf(["MC.PA", "AAPL", "BTCUSDT"]).map(({ playableFrom: _playableFrom, ...instrument }) => instrument),
+  start: "2020-01-02",
+  end: "2020-06-30",
 };
 
 export const SAMPLE_PRESET_SHORT: ScenarioPresetView = {
   id: "exemple-printemps",
   title: "Printemps 2020 (exemple)",
   description: "Deux mois seulement, pour une partie rapide : le rebond d'avril et de mai.",
-  instruments: SAMPLE_INSTRUMENTS.slice(0, 2),
+  instruments: instrumentsOf(["MC.PA", "AAPL"]).map(({ playableFrom: _playableFrom, ...instrument }) => instrument),
   start: "2020-04-01",
   end: "2020-05-29",
 };
 
 export const SAMPLE_PRESETS: ScenarioPresetView[] = [SAMPLE_PRESET, SAMPLE_PRESET_SHORT];
 
-const scenarioCache = new Map<string, Scenario>();
-
-/** The frozen scenario of a preset for a given stake. Bars are generated once per preset. */
-export function sampleScenario(preset: ScenarioPresetView, stakeEur: number): Scenario {
-  let base = scenarioCache.get(preset.id);
-  if (!base) {
-    const bars: Record<string, DatedBar[]> = {};
-    for (const instrument of preset.instruments) {
-      const spec = SPECS[instrument.id];
-      if (spec) bars[instrument.id] = generate(spec, HISTORY_FROM, END);
-    }
-    base = buildScenario({
-      id: preset.id,
-      instruments: preset.instruments,
-      bars,
-      fxEurPerUsd: generateFx(HISTORY_FROM, END),
-      start: preset.start,
-      end: preset.end,
-      feeRate: SAMPLE_FEE_RATE,
-      startingCashEur: 0,
-    });
-    scenarioCache.set(preset.id, base);
-  }
-  return { ...base, startingCashEur: stakeEur };
+/** The frozen scenario of a game on the sample market. Throws like the engine when the data cannot make one. */
+export function sampleScenario(game: { id: string; instrumentIds: readonly string[]; start: string; end: string; stakeEur: number }): Scenario {
+  fxCache ??= generateFx();
+  const instruments = instrumentsOf(game.instrumentIds).map(({ playableFrom: _playableFrom, ...instrument }) => instrument);
+  const bars: Record<string, DatedBar[]> = {};
+  for (const instrument of instruments) bars[instrument.id] = barsOf(instrument.id);
+  return buildScenario({
+    id: game.id,
+    instruments,
+    bars,
+    fxEurPerUsd: fxCache,
+    start: game.start,
+    end: game.end,
+    feeRate: SAMPLE_FEE_RATE,
+    startingCashEur: game.stakeEur,
+  });
 }

@@ -5,24 +5,16 @@
  *
  * State is in memory: a reload starts again from the seeded profile.
  */
-import {
-  applyCommand,
-  computeMetrics,
-  createSession,
-  openStakes,
-  valuation,
-  walletBalance,
-  walletPayout,
-  walletStake,
-  walletTopUp,
-} from "@portfolio-game/engine";
-import type { Command, Scenario, SessionEvent, SessionState, StakeRefusal, TopUpRefusal, WalletEntry } from "@portfolio-game/engine";
-import { ClientMessage, CreateSessionBody, TopUpBody } from "@portfolio-game/protocol";
+import { applyCommand, computeMetrics, createSession, valuation, walletBalance, walletPayout, walletStake } from "@portfolio-game/engine";
+import type { Command, Scenario, SessionEvent, SessionState, StakeRefusal, WalletEntry } from "@portfolio-game/engine";
+import { ClientMessage, CreateSessionBody, QUICK_GAME_MONTHS, TopUpBody } from "@portfolio-game/protocol";
 import type {
   AccountView,
   ApiErrorCode,
-  ScenarioPresetView,
+  DiscardSessionResponse,
+  InstrumentView,
   ServerMessage,
+  SessionKind,
   SessionResultResponse,
   SessionSummary,
   SessionView,
@@ -30,14 +22,25 @@ import type {
 } from "@portfolio-game/protocol";
 import { ApiFailure } from "../lib/api.ts";
 import type { ApiClient } from "../lib/api.ts";
+import { formatDay } from "../lib/format.ts";
+import { addDays, isPlayable, latestStart, periodEnd } from "../lib/newGame.ts";
 import type { SocketFactory, SocketLike } from "../lib/socket.ts";
-import { SAMPLE_PRESET, SAMPLE_PRESETS, sampleScenario } from "./sampleMarket.ts";
+import { SAMPLE_PRESET, SAMPLE_PRESETS, createRng, sampleScenario, sampleUniverse } from "./sampleMarket.ts";
 
 export type SampleProfile = "joueur" | "nouveau";
 
-interface Game {
+/** What defines a game before it is played. */
+interface GameSpec {
+  kind: SessionKind;
+  presetId: string | null;
+  title: string;
+  instrumentIds: readonly string[];
+  start: string;
+  end: string;
+}
+
+interface Game extends GameSpec {
   sessionId: string;
-  preset: ScenarioPresetView;
   scenario: Scenario;
   state: SessionState;
   stakeEur: number;
@@ -46,6 +49,11 @@ interface Game {
   payoutEur: number | null;
   /** Commands already applied: like the server, a retried one is answered with a snapshot and has no second effect. */
   applied: Set<string>;
+}
+
+/** The period as the server writes it in the title of a custom or a quick game: "15 juil. 2008 – 14 oct. 2008". */
+function periodTitle(start: string, end: string): string {
+  return `${formatDay(start, "medium")} – ${formatDay(end, "medium")}`;
 }
 
 /** A refusal worded like the server's: a stable code and a French sentence for the player. */
@@ -59,12 +67,6 @@ const STAKE_REFUSALS: Record<StakeRefusal, () => ApiFailure> = {
   insufficient_balance: () =>
     refusal(409, "insufficient_balance", "Ton solde est insuffisant pour cette mise. Recharge ton porte-monnaie ou mise moins."),
   already_staked: () => refusal(409, "already_staked", "Cette partie a déjà été financée."),
-};
-
-const TOPUP_REFUSALS: Record<TopUpRefusal, () => ApiFailure> = {
-  invalid_amount: () => refusal(400, "invalid_amount", "Le montant de la recharge est invalide."),
-  amount_too_large: () => refusal(400, "amount_too_large", "Une recharge ne peut pas dépasser 1 000 000 €."),
-  game_active: () => refusal(409, "game_active", "Tu ne peux pas recharger pendant une partie. Termine-la d'abord."),
 };
 
 function accountView(game: Game): AccountView {
@@ -90,7 +92,7 @@ function sessionView(game: Game): SessionView {
   for (const instrument of scenario.instruments) bars[instrument.id] = (scenario.bars[instrument.id] ?? []).slice(0, visible);
   return {
     sessionId: game.sessionId,
-    title: game.preset.title,
+    title: game.title,
     status: state.status,
     instruments: scenario.instruments,
     days: scenario.days.slice(0, visible),
@@ -112,8 +114,12 @@ function summaryOf(game: Game): SessionSummary {
   const equityEur = valuation(scenario, state.account, state.day).equityEur;
   return {
     sessionId: game.sessionId,
-    presetId: game.preset.id,
-    title: game.preset.title,
+    kind: game.kind,
+    presetId: game.presetId,
+    title: game.title,
+    start: game.start,
+    end: game.end,
+    instruments: scenario.instruments as InstrumentView[],
     status: state.status,
     stakeEur: game.stakeEur,
     daysPlayed: state.day - scenario.startIndex + 1,
@@ -129,6 +135,8 @@ export class FakeBackend {
   readonly profile: SampleProfile;
   /** Artificial delay of every answer, in milliseconds. */
   latencyMs: number;
+  /** Extra delay of a game creation, to show the wait while prices are "downloaded". */
+  creationDelayMs = 0;
   private ledger: WalletEntry[] = [];
   private readonly games = new Map<string, Game>();
   private readonly sockets = new Set<FakeSocket>();
@@ -149,8 +157,28 @@ export class FakeBackend {
 
     this.ledger.push({ kind: "topup", amountEur: 5_000, at: "2026-11-30T19:40:00.000Z" });
 
-    // A finished game, played to the end with a few trades.
-    const finished = this.start("partie-terminee", SAMPLE_PRESET, 8_000, "2026-12-01T20:10:00.000Z");
+    // A finished custom game, bought once and held to the end.
+    const custom = this.start(
+      "partie-libre",
+      {
+        kind: "custom",
+        presetId: null,
+        title: `Partie libre · ${periodTitle("2019-06-03", periodEnd("2019-06-03", 3))}`,
+        instrumentIds: ["AIR.PA", "MSFT", "BTCUSDT"],
+        start: "2019-06-03",
+        end: periodEnd("2019-06-03", 3),
+      },
+      2_000,
+      "2026-11-30T20:02:00.000Z",
+    );
+    this.play(custom, [
+      { type: "place", order: { instrumentId: "MSFT", side: "buy", type: "market", amountEur: 1_200 } },
+      { type: "advance", days: 400 },
+    ]);
+    this.close(custom, "2026-11-30T20:09:00.000Z");
+
+    // A finished proposed period, played to the end with a few trades.
+    const finished = this.start("partie-terminee", presetSpec(SAMPLE_PRESET.id), 8_000, "2026-12-01T20:10:00.000Z");
     this.play(finished, [
       { type: "place", order: { instrumentId: "MC.PA", side: "buy", type: "market", amountEur: 3_000 } },
       { type: "place", order: { instrumentId: "AAPL", side: "buy", type: "market", amountEur: 2_500 } },
@@ -170,7 +198,7 @@ export class FakeBackend {
     this.close(finished, "2026-12-01T20:19:00.000Z");
 
     // The game in progress: a few positions, a protected purchase, a pending limit order.
-    const active = this.start("demo", SAMPLE_PRESET, 10_000, "2026-12-07T21:05:00.000Z");
+    const active = this.start("demo", presetSpec(SAMPLE_PRESET.id), 10_000, "2026-12-07T21:05:00.000Z");
     this.play(active, [
       { type: "place", order: { instrumentId: "MC.PA", side: "buy", type: "market", amountEur: 2_500 } },
       { type: "advance", days: 6 },
@@ -187,15 +215,20 @@ export class FakeBackend {
     ]);
   }
 
-  /** Debits the stake and creates the game. Throws the server's refusal when the wallet cannot pay. */
-  private start(sessionId: string, preset: ScenarioPresetView, stakeEur: number, at: string): Game {
+  /** Debits the stake and creates the game. Throws the server's refusal when the wallet or the data cannot make it. */
+  private start(sessionId: string, spec: GameSpec, stakeEur: number, at: string): Game {
+    let scenario: Scenario;
+    try {
+      scenario = sampleScenario({ id: sessionId, instrumentIds: spec.instrumentIds, start: spec.start, end: spec.end, stakeEur });
+    } catch {
+      throw refusal(503, "scenario_unavailable", "Les données de marché de ce scénario sont indisponibles pour le moment. Réessaie plus tard.");
+    }
     const staked = walletStake(this.ledger, { amountEur: stakeEur, at, sessionId });
     if (!staked.ok) throw STAKE_REFUSALS[staked.reason]();
     this.ledger = staked.entries;
-    const scenario = sampleScenario(preset, stakeEur);
     const game: Game = {
+      ...spec,
       sessionId,
-      preset,
       scenario,
       state: createSession(scenario),
       stakeEur,
@@ -237,9 +270,13 @@ export class FakeBackend {
     game.finishedAt = at;
   }
 
+  private activeGame(): Game | undefined {
+    return [...this.games.values()].find((game) => game.state.status === "active");
+  }
+
   /* ------------------------------------------------------------------------------------------ REST */
 
-  private answer<T>(produce: () => T): Promise<T> {
+  private answer<T>(produce: () => T, extraDelayMs = 0): Promise<T> {
     return new Promise((resolve, reject) => {
       setTimeout(() => {
         if (Date.now() < this.offlineUntil) {
@@ -251,34 +288,71 @@ export class FakeBackend {
         } catch (error) {
           reject(error instanceof Error ? error : new Error(String(error)));
         }
-      }, this.latencyMs);
+      }, this.latencyMs + extraDelayMs);
     });
   }
 
   private walletResponse(): WalletResponse {
-    const committedEur = openStakes(this.ledger).reduce((sum, entry) => sum - entry.amountEur, 0);
+    const active = this.activeGame();
     const depositedEur = this.ledger
       .filter((entry) => entry.kind === "welcome" || entry.kind === "topup")
       .reduce((sum, entry) => sum + entry.amountEur, 0);
     return {
       balanceEur: walletBalance(this.ledger),
-      committedEur,
+      committedEur: active?.stakeEur ?? 0,
       depositedEur,
-      canTopUp: committedEur === 0,
+      canTopUp: active === undefined,
       entries: [...this.ledger].reverse(),
     };
   }
 
+  /** The game a request describes, or the server's refusal when its dates or its assets cannot be played. */
+  private specOf(body: CreateSessionBody): GameSpec {
+    if (body.kind === "preset") {
+      if (!SAMPLE_PRESETS.some((candidate) => candidate.id === body.presetId)) throw refusal(404, "unknown_preset", "Ce scénario n'existe pas.");
+      return presetSpec(body.presetId);
+    }
+    const universe = sampleUniverse();
+    if (body.kind === "quick") {
+      // Drawn from a seeded generator: the same sequence of quick games after every reload.
+      const rng = createRng(0x51c0 + this.sequence);
+      const last = latestStart(universe.latestEnd, QUICK_GAME_MONTHS);
+      // Not before three assets can be played together.
+      const first = universe.instruments.map((instrument) => instrument.playableFrom).sort()[2] ?? universe.earliestStart;
+      const span = Math.round((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000);
+      const start = addDays(first, Math.floor(rng() * (span + 1)));
+      const playable = universe.instruments.filter((instrument) => isPlayable(instrument, start));
+      const picked: string[] = [];
+      while (picked.length < 3 && picked.length < playable.length) {
+        const candidate = playable[Math.floor(rng() * playable.length)];
+        if (candidate && !picked.includes(candidate.id)) picked.push(candidate.id);
+      }
+      const end = periodEnd(start, QUICK_GAME_MONTHS);
+      return { kind: "quick", presetId: null, title: `Partie rapide · ${periodTitle(start, end)}`, instrumentIds: picked, start, end };
+    }
+    const end = periodEnd(body.start, body.months);
+    if (body.start < universe.earliestStart || end > universe.latestEnd) {
+      throw refusal(400, "invalid_period", "Cette période sort des cours disponibles. Choisis une autre date de début ou une durée plus courte.");
+    }
+    for (const id of body.instrumentIds) {
+      const instrument = universe.instruments.find((candidate) => candidate.id === id);
+      if (!instrument || !isPlayable(instrument, body.start)) {
+        throw refusal(400, "instrument_unavailable", `${instrument?.name ?? id} n'est pas encore jouable à cette date.`);
+      }
+    }
+    return { kind: "custom", presetId: null, title: `Partie libre · ${periodTitle(body.start, end)}`, instrumentIds: body.instrumentIds, start: body.start, end };
+  }
+
   readonly api: ApiClient = {
     getPresets: () => this.answer(() => ({ presets: SAMPLE_PRESETS })),
+    getUniverse: () => this.answer(() => sampleUniverse()),
     getWallet: () => this.answer(() => this.walletResponse()),
     topUp: (body) =>
       this.answer(() => {
         const parsed = TopUpBody.safeParse(body);
         if (!parsed.success) throw refusal(400, "invalid_body", "La demande est invalide.");
-        const result = walletTopUp(this.ledger, { amountEur: parsed.data.amountEur, at: new Date().toISOString() });
-        if (!result.ok) throw TOPUP_REFUSALS[result.reason]();
-        this.ledger = result.entries;
+        if (this.activeGame()) throw refusal(409, "game_active", "Tu ne peux pas recharger pendant une partie. Termine-la d'abord.");
+        this.ledger = [...this.ledger, { kind: "topup", amountEur: round2(parsed.data.amountEur), at: new Date().toISOString() }];
         return this.walletResponse();
       }),
     getSessions: () =>
@@ -289,14 +363,29 @@ export class FakeBackend {
       this.answer(() => {
         const parsed = CreateSessionBody.safeParse(body);
         if (!parsed.success) throw refusal(400, "invalid_body", "La demande est invalide.");
-        const preset = SAMPLE_PRESETS.find((candidate) => candidate.id === parsed.data.presetId);
-        if (!preset) throw refusal(404, "unknown_preset", "Ce scénario n'existe pas.");
-        if ([...this.games.values()].some((game) => game.state.status === "active")) {
+        if (this.activeGame()) {
           throw refusal(409, "session_already_active", "Une partie est déjà en cours. Termine-la avant d'en lancer une autre.");
         }
+        const spec = this.specOf(parsed.data);
         const sessionId = `partie-${++this.sequence}`;
-        this.start(sessionId, preset, Math.round(parsed.data.stakeEur * 100) / 100, new Date().toISOString());
+        this.start(sessionId, spec, round2(parsed.data.stakeEur), new Date().toISOString());
         return { sessionId };
+      }, this.creationDelayMs),
+    discardSession: (sessionId) =>
+      this.answer((): DiscardSessionResponse => {
+        const game = this.games.get(sessionId);
+        if (!game) throw refusal(404, "unknown_session", "Cette partie n'existe pas.");
+        if (game.state.status !== "active") throw refusal(409, "session_not_active", "Cette partie est terminée : elle ne peut plus être effacée.");
+        this.games.delete(sessionId);
+        // The stake comes back in full, as a movement of its own.
+        this.ledger = [...this.ledger, { kind: "refund", amountEur: game.stakeEur, at: new Date().toISOString(), sessionId }];
+        // Like the server: every socket attached to the game is told, without having asked, and can no longer act.
+        for (const socket of [...this.sockets]) {
+          if (socket.sessionId !== sessionId) continue;
+          socket.sessionId = null;
+          socket.push({ t: "error", error: "unknown_session", message: "Cette partie a été arrêtée et effacée." });
+        }
+        return { refundedEur: game.stakeEur, wallet: this.walletResponse() };
       }),
     getResult: (sessionId) =>
       this.answer((): SessionResultResponse => {
@@ -318,7 +407,7 @@ export class FakeBackend {
             worstTradeEur: metrics.worstTrade?.realizedPnlEur ?? null,
           },
           payoutEur: game.payoutEur ?? 0,
-          instruments: game.scenario.instruments,
+          instruments: game.scenario.instruments as InstrumentView[],
           days: game.scenario.days.slice(0, game.state.day + 1),
           startIndex: game.scenario.startIndex,
           equityByDay: [...game.state.equityByDay],
@@ -431,6 +520,18 @@ export class FakeBackend {
   }
 }
 
+function presetSpec(presetId: string): GameSpec {
+  const preset = SAMPLE_PRESETS.find((candidate) => candidate.id === presetId) ?? SAMPLE_PRESET;
+  return {
+    kind: "preset",
+    presetId: preset.id,
+    title: preset.title,
+    instrumentIds: preset.instruments.map((instrument) => instrument.id),
+    start: preset.start,
+    end: preset.end,
+  };
+}
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -469,6 +570,12 @@ export class FakeSocket implements SocketLike {
     setTimeout(() => {
       if (!this.closed) this.onmessage?.(payload);
     }, Math.max(15, this.backend.latencyMs));
+  }
+
+  /** A message the server sends without having been asked. It reaches the client at once, before any REST answer. */
+  push(message: ServerMessage): void {
+    if (this.closed) return;
+    this.onmessage?.(JSON.stringify(message));
   }
 
   close(): void {

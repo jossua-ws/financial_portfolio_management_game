@@ -14,7 +14,7 @@ import { FillsList } from "../components/FillsList.tsx";
 import { ButtonLink, Delta, ErrorState, ICON, Loading, Skeleton } from "../components/ui.tsx";
 import { hasCode } from "../lib/api.ts";
 import { useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
-import { formatDay, formatEur, formatNumber, formatPct } from "../lib/format.ts";
+import { formatDay, formatEur, formatNumber, formatPct, tieSeparators } from "../lib/format.ts";
 import { saleResult } from "../lib/labels.ts";
 
 export function ResultPage() {
@@ -94,7 +94,7 @@ function ResultContent({ data }: { data: SessionResultResponse }) {
   return (
     <div className="flex flex-col gap-10">
       <div>
-        <h1 className="text-title text-ink">Partie terminée : {summary.title}</h1>
+        <h1 className="text-title text-ink">Partie terminée : {tieSeparators(summary.title)}</h1>
         <p className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-heading font-normal text-ink">
           <span>
             Tu termines avec <strong className="font-semibold">{formatEur(summary.equityEur)}</strong>
@@ -190,7 +190,14 @@ function ResultContent({ data }: { data: SessionResultResponse }) {
       </section>
 
       <div className="flex flex-wrap gap-3">
-        <ButtonLink to={paths.play(summary.presetId)}>Rejouer cette période</ButtonLink>
+        {summary.presetId !== null ? (
+          <ButtonLink to={paths.playPreset(summary.presetId)}>Rejouer cette période</ButtonLink>
+        ) : (
+          <ButtonLink to={paths.play()}>Lancer une autre partie</ButtonLink>
+        )}
+        <ButtonLink to={paths.games()} variant="secondary">
+          Mes parties
+        </ButtonLink>
         <ButtonLink to={paths.home()} variant="secondary">
           Retour à l'accueil
         </ButtonLink>
@@ -222,7 +229,9 @@ function Breakdown({ data }: { data: SessionResultResponse }) {
   const heldNames = instruments.filter((instrument) => (held.get(instrument.id) ?? 0) > 1e-9).map((instrument) => instrument.name);
   // Every figure counts its fees: a sale is "received minus paid". The result does not list the final
   // positions, so their part is what the sales do not explain (their value minus what they had cost).
-  const fromHeld = gain - fromSales;
+  // It is taken from the amounts as they are shown, to the cent: the lines then add up exactly on screen.
+  const toCents = (value: number): number => Math.round(value * 100) / 100;
+  const fromHeld = toCents(toCents(gain) - toCents(fromSales));
 
   return (
     <section aria-labelledby="titre-origine">

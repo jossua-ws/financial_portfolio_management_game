@@ -1,9 +1,9 @@
-import type { SessionResultResponse, SessionsResponse, SessionSummary, WalletResponse } from "@portfolio-game/protocol";
+import type { SessionResultResponse, SessionsResponse, SessionSummary, UniverseResponse, WalletResponse } from "@portfolio-game/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
 import { openDb } from "./db/db.ts";
 import type { TestApp } from "./testing/harness.ts";
-import { cleanup, createGame, finishGame, startApp } from "./testing/harness.ts";
+import { cleanup, createGame, finishGame, startApp, testAvailability } from "./testing/harness.ts";
 
 afterEach(cleanup);
 
@@ -31,18 +31,49 @@ describe("read-only catalogue", () => {
     expect(response.body).toEqual({ status: "ok" });
   });
 
-  it("lists the universe without any provider detail", async () => {
+  it("lists the universe with the dates a game can cover, and without any provider detail", async () => {
     const test = await startApp();
 
     const { status, body } = await test.rest("GET", "/api/universe");
-    const { instruments } = body as { instruments: Record<string, unknown>[] };
+    const { instruments, ...dates } = body as UniverseResponse;
 
     expect(status).toBe(200);
+    expect(dates).toEqual({ earliestStart: "2005-01-03", latestEnd: "2026-12-07" });
     expect(instruments).toHaveLength(25);
-    expect(instruments[0]).toEqual({ id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" });
+    expect(instruments[0]).toEqual({ id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR", playableFrom: "2005-01-03" });
+    expect(instruments.find((instrument) => instrument.id === "SOLUSDT")?.playableFrom).toBe("2021-04-18");
     for (const instrument of instruments) {
-      expect(Object.keys(instrument).sort()).toEqual(["assetClass", "id", "name", "quoteCcy"]);
+      expect(Object.keys(instrument).sort()).toEqual(["assetClass", "id", "name", "playableFrom", "quoteCcy"]);
     }
+  });
+
+  it("leaves out of the universe an instrument that has no history to play on", async () => {
+    const test = await startApp({ availability: testAvailability({ TSLA: null, "MC.PA": "2004-11-22" }) });
+
+    const { instruments, earliestStart } = (await test.rest("GET", "/api/universe")).body as UniverseResponse;
+
+    expect(instruments).toHaveLength(24);
+    expect(instruments.map((instrument) => instrument.id)).not.toContain("TSLA");
+    expect(earliestStart).toBe("2004-11-22");
+  });
+
+  it("answers 503 when no history at all is loaded: nothing can be composed", async () => {
+    const test = await startApp({ availability: { playableFrom: new Map(), earliestStart: undefined, latestEnd: "2026-12-07" } });
+
+    const universe = await test.rest("GET", "/api/universe");
+    const custom = await test.rest("POST", "/api/sessions", {
+      body: { kind: "custom", start: "2015-03-03", months: 6, instrumentIds: ["AAPL"], stakeEur: 1_000 },
+    });
+    const quick = await test.rest("POST", "/api/sessions", { body: { kind: "quick", stakeEur: 1_000 } });
+
+    for (const response of [universe, custom, quick]) {
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ error: "scenario_unavailable", message: expect.stringContaining("cours") });
+    }
+    expect(test.loader.requests).toEqual([]);
+    expect(count(test, "sessions")).toBe(0);
+    // The presets do not depend on it: their prices are fetched when the game is created.
+    expect((await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 } })).status).toBe(201);
   });
 
   it("offers the three sandbox presets of milestone 1", async () => {
@@ -194,7 +225,7 @@ describe("creating a game", () => {
   it("stakes the wallet and stores a game that has not started yet", async () => {
     const test = await startApp({ now: NOW });
 
-    const response = await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 2_500 } });
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 2_500 } });
 
     expect(response.status).toBe(201);
     const { sessionId } = response.body as { sessionId: string };
@@ -211,8 +242,16 @@ describe("creating a game", () => {
     ]);
     const summary: SessionSummary = {
       sessionId,
+      kind: "preset",
       presetId: "trio",
       title: "Trio de test",
+      start: "2021-01-18",
+      end: "2021-02-12",
+      instruments: [
+        { id: "AAPL", name: "Apple", assetClass: "stock_us", quoteCcy: "USD" },
+        { id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" },
+        { id: "BTCUSDT", name: "Bitcoin", assetClass: "crypto", quoteCcy: "USD" },
+      ],
       status: "active",
       stakeEur: 2_500,
       daysPlayed: 0,
@@ -232,7 +271,7 @@ describe("creating a game", () => {
     const test = await startApp();
     await test.rest("POST", "/api/wallet/topup", { body: { amountEur: 0.55 } });
 
-    const response = await test.rest("POST", "/api/sessions", { body: { presetId: "solo", stakeEur: 10_000.554 } });
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "solo", stakeEur: 10_000.554 } });
 
     expect(response.status).toBe(201);
     expect(test.loader.requests[0]?.startingCashEur).toBe(10_000.55);
@@ -240,13 +279,17 @@ describe("creating a game", () => {
   });
 
   it.each([
-    ["a stake under 100 EUR", { presetId: "trio", stakeEur: 99.99 }, 400, "invalid_body"],
-    ["a stake that is not a number", { presetId: "trio", stakeEur: "1000" }, 400, "invalid_body"],
-    ["no stake", { presetId: "trio" }, 400, "invalid_body"],
-    ["no preset", { stakeEur: 1_000 }, 400, "invalid_body"],
-    ["a preset name that is too long", { presetId: "x".repeat(65), stakeEur: 1_000 }, 400, "invalid_body"],
-    ["an unknown preset", { presetId: "nope", stakeEur: 1_000 }, 404, "unknown_preset"],
-    ["a stake above the balance", { presetId: "trio", stakeEur: 10_000.01 }, 409, "insufficient_balance"],
+    ["a stake under 100 EUR", { kind: "preset", presetId: "trio", stakeEur: 99.99 }, 400, "invalid_body"],
+    ["a stake that is not a number", { kind: "preset", presetId: "trio", stakeEur: "1000" }, 400, "invalid_body"],
+    ["no stake", { kind: "preset", presetId: "trio" }, 400, "invalid_body"],
+    ["no preset", { kind: "preset", stakeEur: 1_000 }, 400, "invalid_body"],
+    ["no kind of game", { presetId: "trio", stakeEur: 1_000 }, 400, "invalid_body"],
+    ["an unknown kind of game", { kind: "tournament", presetId: "trio", stakeEur: 1_000 }, 400, "invalid_body"],
+    ["a quick game without a stake", { kind: "quick" }, 400, "invalid_body"],
+    ["a quick game with a stake under 100 EUR", { kind: "quick", stakeEur: 50 }, 400, "invalid_body"],
+    ["a preset name that is too long", { kind: "preset", presetId: "x".repeat(65), stakeEur: 1_000 }, 400, "invalid_body"],
+    ["an unknown preset", { kind: "preset", presetId: "nope", stakeEur: 1_000 }, 404, "unknown_preset"],
+    ["a stake above the balance", { kind: "preset", presetId: "trio", stakeEur: 10_000.01 }, 409, "insufficient_balance"],
   ])("refuses %s without touching the wallet", async (_label, body, status, error) => {
     const test = await startApp();
 
@@ -263,7 +306,7 @@ describe("creating a game", () => {
     const test = await startApp();
     const first = await createGame(test, "trio", 1_000);
 
-    const second = await test.rest("POST", "/api/sessions", { body: { presetId: "solo", stakeEur: 500 } });
+    const second = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "solo", stakeEur: 500 } });
 
     expect(second.status).toBe(409);
     expect(second.body).toEqual({ error: "session_already_active", message: expect.stringContaining("partie") });
@@ -271,15 +314,15 @@ describe("creating a game", () => {
     expect((await wallet(test)).balanceEur).toBe(9_000);
 
     await finishGame(test, first);
-    expect((await test.rest("POST", "/api/sessions", { body: { presetId: "solo", stakeEur: 500 } })).status).toBe(201);
+    expect((await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "solo", stakeEur: 500 } })).status).toBe(201);
   });
 
   it("lets only one of two simultaneous requests through", async () => {
     const test = await startApp();
 
     const responses = await Promise.all([
-      test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 6_000 } }),
-      test.rest("POST", "/api/sessions", { body: { presetId: "solo", stakeEur: 6_000 } }),
+      test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 6_000 } }),
+      test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "solo", stakeEur: 6_000 } }),
     ]);
 
     expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
@@ -292,7 +335,7 @@ describe("creating a game", () => {
     const test = await startApp();
     test.loader.failWith(new Error("provider down: https://query1.finance.example/secret"));
 
-    const response = await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 1_000 } });
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 } });
 
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: "scenario_unavailable", message: expect.any(String) });
@@ -304,7 +347,7 @@ describe("creating a game", () => {
     expect((await wallet(test)).entries.map((entry) => entry.kind)).toEqual(["welcome"]);
 
     test.loader.failWith(undefined);
-    expect((await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 1_000 } })).status).toBe(201);
+    expect((await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 } })).status).toBe(201);
   });
 
   it.each([
@@ -324,7 +367,7 @@ describe("creating a game", () => {
   ])("refuses to start a game on data that holds %s: no stake is taken", async (_label, scenario) => {
     const test = await startApp({ scenario });
 
-    const response = await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 1_000 } });
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 } });
 
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: "scenario_unavailable", message: expect.any(String) });
@@ -345,7 +388,7 @@ describe("creating a game", () => {
       "CREATE TRIGGER refuse_stake BEFORE INSERT ON wallet_ledger WHEN NEW.kind = 'stake' BEGIN SELECT RAISE(ABORT, 'ledger is read-only'); END",
     );
 
-    const response = await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 1_000 } });
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 } });
 
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ error: "internal_error", message: expect.any(String) });
@@ -404,8 +447,12 @@ describe("listing games and reading results", () => {
     const expected: Omit<SessionResultResponse, "payoutEur" | "instruments" | "days" | "startIndex"> = {
       summary: {
         sessionId,
+        kind: "preset",
         presetId: "solo",
         title: "Solo de test",
+        start: "2021-01-06",
+        end: "2021-01-12",
+        instruments: [{ id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" }],
         status: "finished",
         stakeEur: 800,
         daysPlayed: 0,
@@ -458,7 +505,7 @@ describe("security of the REST API", () => {
     const test = await startApp();
 
     const response = await test.rest("POST", "/api/sessions", {
-      body: { presetId: "trio", stakeEur: 1_000 },
+      body: { kind: "preset", presetId: "trio", stakeEur: 1_000 },
       headers: { origin: "https://evil.example" },
     });
 
@@ -489,7 +536,7 @@ describe("security of the REST API", () => {
     const test = await startApp();
 
     const topUpAnswer = await test.rest("POST", "/api/wallet/topup", { body: topUp, headers: { origin } });
-    const game = await test.rest("POST", "/api/sessions", { body: { presetId: "trio", stakeEur: 1_000 }, headers: { origin } });
+    const game = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "trio", stakeEur: 1_000 }, headers: { origin } });
 
     for (const response of [topUpAnswer, game]) {
       expect(response.status).toBe(403);
@@ -586,7 +633,7 @@ describe("security of the REST API", () => {
 
     const broken = await test.rest("POST", "/api/wallet/topup", { body: '{"amountEur": <script>alert(1)</script>', headers: json });
     const empty = await test.rest("POST", "/api/wallet/topup", { body: "", headers: json });
-    const invalid = await test.rest("POST", "/api/sessions", { body: { presetId: "<img src=x onerror=alert(1)>", stakeEur: 1_000 } });
+    const invalid = await test.rest("POST", "/api/sessions", { body: { kind: "preset", presetId: "<img src=x onerror=alert(1)>", stakeEur: 1_000 } });
 
     expect(broken.status).toBe(400);
     expect(broken.body).toEqual({ error: "invalid_body", message: expect.any(String) });

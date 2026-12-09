@@ -5,7 +5,14 @@
  * Only the interface served by Vite on port 5173 may change anything. To serve it from another local
  * port as well, list its exact origins in ALLOWED_ORIGINS, separated by commas
  * (e.g. ALLOWED_ORIGINS=http://127.0.0.1:4173,http://localhost:4173 for `vite preview`).
+ *
+ * The database is data/app.db at the root of the repository. DB_PATH makes this server use another
+ * file instead, e.g. a copy to try something on without touching the player's wallet and games:
+ * DB_PATH=C:/Temp/try/app.db PORT=3101 npm run start -w @portfolio-game/server
+ * The file and its folder are created when missing; a relative path is read from the working
+ * directory. Only this entry point reads it: the data:* scripts always work on data/app.db.
  */
+import path from "node:path";
 import { buildApp } from "./app.ts";
 import { loadScenario, openMarketData } from "./data/barCache.ts";
 import { parseAllowedOrigins } from "./security/origin.ts";
@@ -20,10 +27,16 @@ function readPort(value: string | undefined): number {
   return port;
 }
 
+/** The database file DB_PATH names, or undefined for the default one. */
+function readDbPath(value: string | undefined): string | undefined {
+  return value === undefined || value.trim() === "" ? undefined : path.resolve(value.trim());
+}
+
 const port = readPort(process.env.PORT);
 // Read before the database is opened: a malformed list stops the start with nothing to close.
 const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
-const { db, cache } = openMarketData();
+const dbPath = readDbPath(process.env.DB_PATH);
+const { db, cache } = openMarketData({ dbPath });
 const app = await buildApp({
   db,
   loadScenario: (request) => loadScenario(cache, request),

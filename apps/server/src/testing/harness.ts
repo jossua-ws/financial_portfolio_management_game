@@ -1,7 +1,12 @@
 /**
- * Test helpers for the server: an app on a throwaway database with an injected clock and an injected
- * scenario loader (synthetic bars, no network), a REST helper over `app.inject`, and a small client
- * for the WebSocket. Not imported by production code.
+ * Test helpers for the server: an app on a throwaway database with an injected clock, a REST helper
+ * over `app.inject`, and a small client for the WebSocket. Not imported by production code.
+ *
+ * The app comes in two flavours, neither of which touches the network:
+ * - by default, an injected scenario loader that builds small scenarios on made-up bars for whatever
+ *   it is asked, next to an injected description of what can be played;
+ * - with `market`, the real loader over a real bar cache, fed by providers that serve made-up
+ *   histories from memory: what can be played is then read from that cache, as in production.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,9 +16,12 @@ import { buildScenario } from "@portfolio-game/engine";
 import type { ServerMessage } from "@portfolio-game/protocol";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.ts";
-import type { ScenarioRequest } from "../data/barCache.ts";
+import type { MarketAvailability } from "../data/availability.ts";
+import type { BarCache, ScenarioRequest } from "../data/barCache.ts";
+import { createBarCache, loadScenario } from "../data/barCache.ts";
 import { addDays } from "../data/dates.ts";
-import { findInstrument, toEngineInstrument } from "../data/universe.ts";
+import type { DailyBar, MarketDataProvider, ProviderId } from "../data/provider.ts";
+import { findInstrument, toEngineInstrument, UNIVERSE } from "../data/universe.ts";
 import type { Db } from "../db/db.ts";
 import { openDb } from "../db/db.ts";
 import type { ScenarioPreset } from "../sessions/presets.ts";
@@ -129,6 +137,105 @@ export const TEST_PRESETS: readonly ScenarioPreset[] = [
   },
 ];
 
+/* -------------------------------------------------------------------------------------- what can be played */
+
+/** The first date each kind of asset can be played from, as told to the app next to the made-up loader. */
+const TEST_PLAYABLE_FROM: Record<string, string> = {
+  GOOGL: "2005-08-16",
+  TSLA: "2011-06-24",
+  META: "2013-05-20",
+  BTCUSDT: "2018-04-24",
+  ETHUSDT: "2018-04-24",
+  BNBUSDT: "2018-07-14",
+  XRPUSDT: "2019-01-09",
+  SOLUSDT: "2021-04-18",
+};
+
+/**
+ * What can be played, for an app whose loader makes scenarios up: every instrument of the universe,
+ * the older stocks from 2005-01-03, until 2026-12-07 (the eve of the default clock).
+ * `playableFrom` replaces or adds dates; an instrument given as `null` is left out, as when the
+ * cache holds no history for it.
+ */
+export function testAvailability(playableFrom: Record<string, string | null> = {}, latestEnd = "2026-12-07"): MarketAvailability {
+  const dates = new Map<string, string>();
+  for (const { id } of UNIVERSE) {
+    const date = id in playableFrom ? playableFrom[id] : (TEST_PLAYABLE_FROM[id] ?? "2005-01-03");
+    if (typeof date === "string") dates.set(id, date);
+  }
+  let earliestStart: string | undefined;
+  for (const date of dates.values()) if (earliestStart === undefined || date < earliestStart) earliestStart = date;
+  return { playableFrom: dates, earliestStart, latestEnd };
+}
+
+/** A source of "random" numbers that repeats the given ones in order, for draws a test can predict. */
+export function fixedRandom(...numbers: number[]): () => number {
+  let next = 0;
+  return () => numbers[next++ % numbers.length] ?? 0;
+}
+
+/* ------------------------------------------------------------------------------------- a made-up market */
+
+/** The clock of an app started with `market`, and the last day whose prices are final at that instant. */
+export const MARKET_NOW = "2010-03-10T12:00:00.000Z";
+export const MARKET_LAST_DAY = "2010-03-09";
+
+/** The days of August 2008 on which Yahoo published no EUR/USD fixing: the 1st to the 25th, except the 8th. */
+function isInFxHole(date: string): boolean {
+  return date >= "2008-08-01" && date <= "2008-08-25" && date !== "2008-08-08";
+}
+
+function withVolume(bars: readonly DatedBar[]): DailyBar[] {
+  return bars.map((bar) => ({ ...bar, volume: 1_000 }));
+}
+
+/**
+ * Made-up histories up to MARKET_LAST_DAY, keyed by series id:
+ * - MC.PA, AAPL and MSFT trade on weekdays from 2003-01-01, before the EUR/USD history begins;
+ * - AIR.PA is listed on 2006-06-01;
+ * - BTCUSDT trades every day from 2008-01-01;
+ * - EUR/USD has a fixing on weekdays from 2003-12-01, with the hole of August 2008.
+ */
+export function madeUpHistories(): Record<string, DailyBar[]> {
+  const stock = (id: string, from: string) => withVolume(walk(id, datesBetween(from, MARKET_LAST_DAY).filter((date) => !isWeekend(date))));
+  const fixingDates = datesBetween("2003-12-01", MARKET_LAST_DAY).filter((date) => !isWeekend(date) && !isInFxHole(date));
+  return {
+    "MC.PA": stock("MC.PA", "2003-01-01"),
+    AAPL: stock("AAPL", "2003-01-01"),
+    MSFT: stock("MSFT", "2003-01-01"),
+    "AIR.PA": stock("AIR.PA", "2006-06-01"),
+    BTCUSDT: withVolume(walk("BTCUSDT", datesBetween("2008-01-01", MARKET_LAST_DAY))),
+    // USD per 1 EUR, as Yahoo quotes it: a different rate every day, so that a carried fixing can be told apart.
+    "EURUSD=X": fixingDates.map((date, index) => {
+      const rate = 1.2 + 0.0001 * index;
+      return { date, o: rate, h: rate + 0.002, l: rate - 0.002, c: rate, volume: 0 };
+    }),
+  };
+}
+
+export interface ProviderCall {
+  provider: ProviderId;
+  symbol: string;
+  from: string;
+  to: string;
+}
+
+export interface MarketOptions {
+  /** Last day already in the cache when the app starts; what comes after is fetched on demand. Defaults to MARKET_LAST_DAY. */
+  cachedUntil?: string;
+  /** Histories by series id. Defaults to `madeUpHistories()`. A series without one has nothing to serve. */
+  histories?: Record<string, DailyBar[]>;
+}
+
+export interface TestMarket {
+  cache: BarCache;
+  histories: Record<string, DailyBar[]>;
+  /** Every call made to a provider since the app started (the initial filling of the cache is left out). */
+  calls: ProviderCall[];
+  /** Makes every call to a provider fail with this error, like a machine that is offline; undefined ends it. */
+  failWith(error: Error | undefined): void;
+}
+
 /* --------------------------------------------------------------------------------------------- test client */
 
 export interface RestResponse {
@@ -173,8 +280,14 @@ export interface TestApp {
   dbPath: string;
   /** The injected clock. It only moves when a test moves it. */
   clock: { now(): Date; advance(ms: number): void };
-  /** The injected scenario loader: what it was asked, what it returned, and a switch to make it fail. */
-  loader: { requests: ScenarioRequest[]; scenarios: Scenario[]; failWith(error: Error | undefined): void };
+  /**
+   * The scenario loader: what it was asked and what it returned. `failWith` makes the made-up loader
+   * fail, for good or for its next `times` calls; with `market`, the loader is the real one and it is
+   * the providers that are made to fail.
+   */
+  loader: { requests: ScenarioRequest[]; scenarios: Scenario[]; failWith(error: Error | undefined, times?: number): void };
+  /** Present when the app was started with `market`: the bar cache and the providers behind the real loader. */
+  market?: TestMarket;
   /** Every REST body and WebSocket frame sent by the server through this helper, in order. */
   outbound: Outbound[];
   rest(method: "GET" | "POST" | "PUT" | "DELETE" | "OPTIONS", url: string, options?: RestOptions): Promise<RestResponse>;
@@ -189,10 +302,16 @@ export interface StartOptions {
   dbPath?: string;
   presets?: readonly ScenarioPreset[];
   scenario?: SyntheticOptions;
-  /** Start of the injected clock. */
+  /** Start of the injected clock. Defaults to 2026-12-08 at noon UTC, or to MARKET_NOW with `market`. */
   now?: string;
   /** What `ALLOWED_ORIGINS` would give. Defaults to the app's own default: the Vite development server. */
   allowedOrigins?: readonly string[];
+  /** What can be played, next to the made-up loader. Defaults to `testAvailability()`. Not used with `market`. */
+  availability?: MarketAvailability;
+  /** The source of the quick game's draws. Defaults to one that always answers 0. */
+  random?: () => number;
+  /** Runs the real loader over a bar cache fed by made-up providers, instead of the made-up loader. */
+  market?: MarketOptions | true;
 }
 
 const tempDirs: string[] = [];
@@ -214,7 +333,7 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
   const dbPath = options.dbPath ?? tempDbPath();
   const db = openDb({ path: dbPath });
 
-  let nowMs = Date.parse(options.now ?? "2026-12-08T12:00:00.000Z");
+  let nowMs = Date.parse(options.now ?? (options.market ? MARKET_NOW : "2026-12-08T12:00:00.000Z"));
   const clock = {
     now: () => new Date(nowMs),
     advance(ms: number) {
@@ -223,27 +342,42 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
   };
 
   let failure: Error | undefined;
+  let failuresLeft = 0;
   const requests: ScenarioRequest[] = [];
   const scenarios: Scenario[] = [];
   const loader = {
     requests,
     scenarios,
-    failWith(error: Error | undefined) {
+    failWith(error: Error | undefined, times = Number.POSITIVE_INFINITY) {
       failure = error;
+      failuresLeft = times;
     },
   };
+
+  const market = options.market ? await openMarket(db, () => nowMs, options.market === true ? {} : options.market) : undefined;
 
   const app = await buildApp({
     db,
     now: clock.now,
     presets: options.presets ?? TEST_PRESETS,
     allowedOrigins: options.allowedOrigins,
+    // With a market, what can be played is read from its cache, as in production.
+    availability: market ? undefined : () => options.availability ?? testAvailability(),
+    random: options.random ?? (() => 0),
     async loadScenario(request) {
       requests.push(request);
-      // Like the real loader, the answer comes later: other requests get to run in between.
-      await Promise.resolve();
-      if (failure) throw failure;
-      const scenario = syntheticScenario(request, options.scenario);
+      let scenario: Scenario;
+      if (market) {
+        scenario = await loadScenario(market.cache, request);
+      } else {
+        // Like the real loader, the answer comes later: other requests get to run in between.
+        await Promise.resolve();
+        if (failure && failuresLeft > 0) {
+          failuresLeft -= 1;
+          throw failure;
+        }
+        scenario = syntheticScenario(request, options.scenario);
+      }
       scenarios.push(scenario);
       return scenario;
     },
@@ -272,6 +406,7 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
     dbPath,
     clock,
     loader,
+    market,
     outbound,
     connect,
     async rest(method, url, { body, headers = {} } = {}) {
@@ -297,6 +432,36 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
   };
   running.push(test);
   return test;
+}
+
+/** A bar cache on `db`, behind providers that serve the histories from memory, filled up to `cachedUntil`. */
+async function openMarket(db: Db, now: () => number, options: MarketOptions): Promise<TestMarket> {
+  const histories = options.histories ?? madeUpHistories();
+  const calls: ProviderCall[] = [];
+  let failure: Error | undefined;
+
+  const provider = (id: ProviderId): MarketDataProvider => ({
+    id,
+    async getDailyBars(symbol, from, to) {
+      calls.push({ provider: id, symbol, from, to });
+      if (failure) throw failure;
+      return (histories[symbol] ?? []).filter((bar) => bar.date >= from && bar.date <= to);
+    },
+  });
+  const cache = createBarCache({ db, providers: { yahoo: provider("yahoo"), binance: provider("binance") }, now });
+
+  // What `npm run data:prefetch` does, up to the day the test wants the cache to stop at.
+  for (const id of Object.keys(histories)) await cache.getDailyBars(id, "1999-01-01", options.cachedUntil ?? MARKET_LAST_DAY);
+  calls.length = 0;
+
+  return {
+    cache,
+    histories,
+    calls,
+    failWith(error) {
+      failure = error;
+    },
+  };
 }
 
 function openSocket(url: string, headers: Record<string, string> | undefined, onFrame: (raw: string) => void): Promise<TestSocket> {
@@ -366,10 +531,15 @@ export function cmdId(label = "cmd"): string {
 }
 
 /** Creates a game through the API and returns its id. Fails the test when the server refuses. */
-export async function createGame(test: TestApp, presetId = "trio", stakeEur = 1_000): Promise<string> {
-  const response = await test.rest("POST", "/api/sessions", { body: { presetId, stakeEur } });
+export async function createGameFrom(test: TestApp, body: Record<string, unknown>): Promise<string> {
+  const response = await test.rest("POST", "/api/sessions", { body });
   if (response.status !== 201) throw new Error(`Game creation failed: ${response.status} ${response.raw}`);
   return (response.body as { sessionId: string }).sessionId;
+}
+
+/** Creates a game on a preset through the API and returns its id. */
+export function createGame(test: TestApp, presetId = "trio", stakeEur = 1_000): Promise<string> {
+  return createGameFrom(test, { kind: "preset", presetId, stakeEur });
 }
 
 /** Ends a game where it stands, over a WebSocket of its own. */

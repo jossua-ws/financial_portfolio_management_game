@@ -73,12 +73,13 @@ export function AssetTabs({
             tabIndex={selected ? 0 : -1}
             onClick={() => onSelect(instrument.id)}
             className={cx(
-              "flex min-h-11 min-w-0 flex-col items-start gap-0.5 rounded-control border px-2.5 py-2 text-left",
+              "flex min-h-11 min-w-0 flex-col items-start gap-0.5 rounded-control border px-2 py-2 text-left",
               "transition-colors duration-150 ease-out",
               selected ? "border-line bg-raised" : "border-transparent hover:bg-raised",
             )}
           >
-            <span className={cx("w-full truncate text-sm", selected ? "font-semibold text-ink" : "font-medium text-ink-2")}>
+            {/* A name in two words ("Schneider Electric") takes two lines on a narrow tab: never cut short. */}
+            <span className={cx("w-full text-sm leading-tight [overflow-wrap:anywhere]", selected ? "font-semibold text-ink" : "font-medium text-ink-2")}>
               {instrument.name}
             </span>
             <span className="num text-sm text-ink">{quote ? formatPrice(quote.price, instrument.quoteCcy) : "–"}</span>
