@@ -1,8 +1,131 @@
 import { describe, expect, it } from "vitest";
-import { computeMetrics, maxDrawdownPct } from "./metrics.ts";
+import { BOT_PROFILE_IDS } from "./bot/profiles.ts";
+import { runBot } from "./bot/run.ts";
+import { computeMetrics, dailyVolatilityPct, maxDrawdownPct, netSaleResultEur } from "./metrics.ts";
 import { createSession } from "./session.ts";
-import { advance, makeScenario, place, play } from "./testing/scenario.ts";
-import type { SessionState } from "./types.ts";
+import { mixedMarket } from "./testing/market.ts";
+import { advance, createRng, makeScenario, place, play, randomCommand, randomScenario } from "./testing/scenario.ts";
+import type { Fill, SessionState } from "./types.ts";
+
+describe("netSaleResultEur", () => {
+  /**
+   * The result of a sale as the interface has always computed it (`saleResult` in
+   * apps/web/src/lib/labels.ts), written out here: the rate is read from the fill's own fee, the cost
+   * of the units sold from its realized gain, and the result is what was received minus what was paid.
+   */
+  function asTheInterfaceComputesIt(fill: Fill): number | null {
+    if (fill.side !== "sell" || fill.realizedPnlEur === undefined) return null;
+    const notionalEur = fill.qty * fill.price * fill.fx;
+    const feeRate = notionalEur > 0 ? fill.feeEur / notionalEur : 0;
+    const paidEur = (notionalEur - fill.realizedPnlEur) * (1 + feeRate);
+    return fill.cashDeltaEur - paidEur;
+  }
+
+  const sellsOf = (state: SessionState): Fill[] => state.account.fills.filter((fill) => fill.side === "sell");
+
+  it("is what was received minus what was paid, with the fee of the sale and the fee of the purchase", () => {
+    const scenario = makeScenario({ bars: { X: [100, 100, 120, 120] }, feeRate: 0.01 });
+    const { state } = play(scenario, [
+      place({ instrumentId: "X", side: "buy", type: "market", qty: 10 }),
+      advance(),
+      place({ instrumentId: "X", side: "sell", type: "market", qty: 10 }),
+      advance(),
+    ]);
+    const [buy, sell] = state.account.fills;
+    if (!buy || !sell) throw new Error("the round trip did not fill");
+
+    // Paid 1 000 + 10 of fee; received 1 200 - 12 of fee. Before fees the sale reads +200.
+    expect(sell.realizedPnlEur).toBeCloseTo(200, 9);
+    expect(netSaleResultEur(sell, scenario.feeRate)).toBeCloseTo(1_188 - 1_010, 9);
+    // The whole position is closed: the result is the cash that came back minus the cash that went in.
+    expect(netSaleResultEur(sell, scenario.feeRate)).toBeCloseTo(state.account.cashEur - scenario.startingCashEur, 9);
+    expect(netSaleResultEur(buy, scenario.feeRate)).toBeNull();
+  });
+
+  it("turns a sale that gained a little before fees into the loss it is", () => {
+    const scenario = makeScenario({ bars: { X: [100, 100, 100.5, 100.5] }, feeRate: 0.01 });
+    const { state } = play(scenario, [
+      place({ instrumentId: "X", side: "buy", type: "market", qty: 10 }),
+      advance(),
+      place({ instrumentId: "X", side: "sell", type: "market", qty: 10 }),
+      advance(),
+    ]);
+    const sell = sellsOf(state)[0];
+    if (!sell) throw new Error("nothing was sold");
+
+    expect(sell.realizedPnlEur).toBeCloseTo(5, 9);
+    expect(netSaleResultEur(sell, scenario.feeRate)).toBeCloseTo(5 - 10 - 10.05, 9);
+  });
+
+  it("shares the purchase fees between the sales of a position, and counts the dollar at each end", () => {
+    // Two purchases at 100 $ then 110 $, the dollar at 0.90 then 0.80; sold in two halves at 120 $ and 90 $.
+    const scenario = makeScenario({
+      bars: { US: [100, 100, 110, 120, 90, 90] },
+      quoteCcy: { US: "USD" },
+      fx: [0.9, 0.9, 0.8, 0.85, 0.95, 0.95],
+      feeRate: 0.0025,
+    });
+    const { state } = play(scenario, [
+      place({ instrumentId: "US", side: "buy", type: "market", qty: 10 }),
+      advance(),
+      place({ instrumentId: "US", side: "buy", type: "market", amountEur: 1_500 }),
+      advance(),
+      place({ instrumentId: "US", side: "sell", type: "market", qty: 12 }),
+      advance(),
+    ]);
+    const held = state.account.positions.US?.qty ?? 0;
+    expect(held).toBeGreaterThan(1);
+    const closed = play(scenario, [place({ instrumentId: "US", side: "sell", type: "market", qty: held }), advance()], state).state;
+    const results = sellsOf(closed).map((fill) => netSaleResultEur(fill, scenario.feeRate) ?? Number.NaN);
+
+    expect(results).toHaveLength(2);
+    expect(closed.account.positions).toEqual({});
+    // Position closed: every euro that went in and came back is in the two results, fees and exchange rate included.
+    expect(results.reduce((sum, value) => sum + value, 0)).toBeCloseTo(closed.account.cashEur - scenario.startingCashEur, 6);
+    // And each sale carries its own share: the first sold 12 units of a position that cost 12 times its average.
+    const [first] = sellsOf(closed);
+    if (!first) throw new Error("nothing was sold");
+    const paidForTwelve = (first.qty * first.price * first.fx - (first.realizedPnlEur ?? 0)) * 1.0025;
+    expect(results[0]).toBeCloseTo(first.cashDeltaEur - paidForTwelve, 9);
+  });
+
+  it("agrees with the interface's own computation on every sale of real games, the bots' and random ones", () => {
+    let sales = 0;
+    let turned = 0;
+    const check = (fills: readonly Fill[], feeRate: number): void => {
+      for (const fill of fills) {
+        const net = netSaleResultEur(fill, feeRate);
+        const shown = asTheInterfaceComputesIt(fill);
+        if (fill.side === "buy") {
+          expect(net).toBeNull();
+          expect(shown).toBeNull();
+          continue;
+        }
+        if (net === null || shown === null) throw new Error("a sale has no result");
+        sales += 1;
+        expect(Math.abs(net - shown)).toBeLessThan(1e-9 * Math.max(1, Math.abs(fill.cashDeltaEur)));
+        // Fees only ever take away: the result told is never above the one before fees.
+        expect(net).toBeLessThanOrEqual((fill.realizedPnlEur ?? 0) + 1e-9);
+        if ((fill.realizedPnlEur ?? 0) > 0 && net < 0) turned += 1;
+      }
+    };
+
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const scenario = mixedMarket(seed, { played: 150 });
+      for (const profile of BOT_PROFILE_IDS) check(runBot(scenario, profile).state.account.fills, scenario.feeRate);
+    }
+    for (let seed = 1; seed <= 200; seed++) {
+      const rng = createRng(seed);
+      const scenario = randomScenario(rng);
+      let state = createSession(scenario);
+      for (let step = 0; step < 120 && state.status === "active"; step++) state = play(scenario, [randomCommand(rng, scenario, state)], state).state;
+      check(state.account.fills, scenario.feeRate);
+    }
+    // Enough sales to mean something, and some whose sign the fees changed.
+    expect(sales).toBeGreaterThan(300);
+    expect(turned).toBeGreaterThan(0);
+  });
+});
 
 describe("maxDrawdownPct", () => {
   it.each([
@@ -15,6 +138,25 @@ describe("maxDrawdownPct", () => {
     { name: "a wipe-out", equity: [100, 0], expected: 100 },
   ])("measures $name", ({ equity, expected }) => {
     expect(maxDrawdownPct(equity)).toBeCloseTo(expected, 9);
+  });
+});
+
+describe("dailyVolatilityPct", () => {
+  it.each([
+    { name: "no point", equity: [], expected: 0 },
+    { name: "a single return", equity: [100, 110], expected: 0 },
+    { name: "a flat curve", equity: [100, 100, 100, 100], expected: 0 },
+    { name: "a steady growth", equity: [100, 110, 121, 133.1], expected: 0 },
+    // Returns +10 % and -10 %: mean 0, sample variance 0.02.
+    { name: "a rise then a fall", equity: [100, 110, 99], expected: Math.sqrt(0.02) * 100 },
+    // Returns +2 %, -1 %, +2 %: mean 1 %, sample variance (0.0001 + 0.0004 + 0.0001) / 2.
+    { name: "three uneven returns", equity: [100, 102, 100.98, 102.9996], expected: Math.sqrt(0.0003) * 100 },
+  ])("measures $name", ({ equity, expected }) => {
+    expect(dailyVolatilityPct(equity)).toBeCloseTo(expected, 9);
+  });
+
+  it("skips a return that has no base to be measured from", () => {
+    expect(dailyVolatilityPct([0, 100, 110, 99])).toBeCloseTo(Math.sqrt(0.02) * 100, 9);
   });
 });
 

@@ -17,6 +17,27 @@ export interface Metrics {
   worstTrade: Fill | null;
 }
 
+/**
+ * What a sale brought once every fee is counted, in EUR: the cash received (the sale's own fee is
+ * already out of it) minus what the units sold had cost, purchase fees included. Null for a buy, and
+ * for a sale whose cost is not known.
+ *
+ * This is the one figure a sale is told by, wherever a gain or a loss is shown: `Fill.realizedPnlEur`
+ * is the same result before fees, and is not what the player ends up with.
+ *
+ * Exact, not an estimate: the books release the cost of the units sold pro rata, and every purchase
+ * paid `feeRate` on its notional, so the purchase fees of the units sold are `feeRate` times their
+ * cost. Over the sales that close a position, the results add up to the cash that came back minus
+ * the cash that went in.
+ *
+ * `feeRate` is the scenario's (`Scenario.feeRate`).
+ */
+export function netSaleResultEur(fill: Fill, feeRate: number): number | null {
+  if (fill.side !== "sell" || fill.realizedPnlEur === undefined) return null;
+  const costSoldEur = fill.qty * fill.price * fill.fx - fill.realizedPnlEur;
+  return fill.cashDeltaEur - costSoldEur * (1 + feeRate);
+}
+
 /** Largest relative fall from a running peak, in percent (>= 0). */
 export function maxDrawdownPct(equity: readonly number[]): number {
   let peak = Number.NEGATIVE_INFINITY;
@@ -26,6 +47,23 @@ export function maxDrawdownPct(equity: readonly number[]): number {
     if (peak > 0) worst = Math.max(worst, (peak - value) / peak);
   }
   return worst * 100;
+}
+
+/**
+ * Volatility of a daily equity curve: the standard deviation (sample, n - 1) of its day-to-day
+ * returns, in percent per day. 0 with fewer than two returns. Not annualised: a calendar with
+ * weekends (crypto) has more days in a year than one without, so the caller scales it if it needs to.
+ */
+export function dailyVolatilityPct(equity: readonly number[]): number {
+  const returns: number[] = [];
+  for (let i = 1; i < equity.length; i++) {
+    const previous = equity[i - 1] as number;
+    if (previous > 0) returns.push((equity[i] as number) / previous - 1);
+  }
+  if (returns.length < 2) return 0;
+  const mean = returns.reduce((sum, value) => sum + value, 0) / returns.length;
+  const variance = returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (returns.length - 1);
+  return Math.sqrt(variance) * 100;
 }
 
 /**

@@ -2,19 +2,25 @@
  * The order ticket. A beginner must be able to place a first order without knowing the vocabulary:
  * every choice says what it does in one sentence, the estimate shows what will leave the cash, and
  * a refusal names the problem and what to change.
+ *
+ * The button never leaves the screen while the ticket is being filled in: it sits in a foot that
+ * stays at the bottom of the column, with the total of the order, what the player must know before
+ * sending it (a warning, a protection it replaces) and the answer to the last order. The fields
+ * scroll under it.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
-import { CircleCheck, StepForward, TriangleAlert } from "lucide-react";
+import type { CSSProperties, FormEvent } from "react";
+import { CircleCheck, Replace, StepForward, TriangleAlert } from "lucide-react";
 import type { OrderType, Side } from "@portfolio-game/engine";
 import type { InstrumentView, SessionView } from "@portfolio-game/protocol";
 import { formatEur, formatNumber, formatPct, formatPrice, formatRate, parseDecimal, toInputText } from "../../lib/format.ts";
 import { REJECT_MESSAGES, holdingLabel, unitsLabel } from "../../lib/labels.ts";
-import { EMPTY_DRAFT, checkTicket, ticketContext } from "../../lib/orders.ts";
+import { EMPTY_DRAFT, cashHint, cashOutlook, checkTicket, fieldErrorShown, ticketContext } from "../../lib/orders.ts";
 import type { Estimate, TicketCheck, TicketDraft, TicketField } from "../../lib/orders.ts";
-import { placeOrder, setTicketSide, setTicketType, stepOneDay, useGame } from "../../stores/game.ts";
-import { Button, ChoiceList, Field, Hint, ICON, Segmented, Warning } from "../ui.tsx";
+import { placeReplacing, setTicketDirty, setTicketSide, setTicketType, stepOneDay, useGame } from "../../stores/game.ts";
+import { Button, ChoiceList, Field, Hint, ICON, Segmented, Warning, cx } from "../ui.tsx";
 import type { ChoiceOption } from "../ui.tsx";
+import { SIDE_FOOT, TICKET_ID } from "./layout.ts";
 
 const SIDE_OPTIONS = [
   { value: "buy", label: "Acheter" },
@@ -51,8 +57,10 @@ function estimateCaption(estimate: Estimate, instrument: InstrumentView): string
 function submitLabel(side: Side, type: OrderType, check: TicketCheck, instrument: InstrumentView): string {
   const { request } = check;
   if (side === "buy") return request?.amountEur !== undefined ? `Acheter pour ${formatEur(request.amountEur)}` : request?.qty !== undefined ? `Acheter ${holdingLabel(request.qty, instrument)}` : "Acheter";
-  if (type === "stop") return "Placer le stop-loss";
-  if (type === "limit") return "Placer l'objectif de gain";
+  // A protection that takes the place of another says so on the button too.
+  const replacing = check.replaces.length > 0;
+  if (type === "stop") return replacing ? "Remplacer le stop-loss" : "Placer le stop-loss";
+  if (type === "limit") return replacing ? "Remplacer l'objectif de gain" : "Placer l'objectif de gain";
   return request?.qty !== undefined ? `Vendre ${holdingLabel(request.qty, instrument)}` : "Vendre";
 }
 
@@ -60,6 +68,9 @@ function submitLabel(side: Side, type: OrderType, check: TicketCheck, instrument
 type Feedback = { tone: "success" | "error"; text: string; nextDay?: boolean } | null;
 
 type Fields = Omit<TicketDraft, "side" | "type">;
+
+/** The fields the player types in: a ticket is a draft as soon as one of them holds something. */
+const TEXT_FIELDS: readonly TicketField[] = ["amount", "qty", "limitPrice", "stopPrice", "stopLoss", "takeProfit"];
 
 export function OrderTicket({
   view,
@@ -88,15 +99,51 @@ export function OrderTicket({
   const draft = useMemo<TicketDraft>(() => ({ ...fields, side, type }), [fields, side, type]);
   const context = useMemo(() => ticketContext(view, instrument), [view, instrument]);
   const check = useMemo(() => checkTicket(draft, context, view), [draft, context, view]);
+  const cash = useMemo(() => cashOutlook(view), [view]);
 
   // "Passe au jour suivant pour le voir" is out of date once the day has changed.
   const day = view.day;
   useEffect(() => setFeedback((current) => (current?.tone === "success" ? null : current)), [day]);
 
+  // While something is typed and not sent, the game does not change the asset on screen by itself
+  // (it would when an order executes): this ticket, and what it holds, belongs to that asset.
+  const dirty = TEXT_FIELDS.some((field) => fields[field].trim() !== "");
+  useEffect(() => {
+    setTicketDirty(dirty);
+    return () => setTicketDirty(false);
+  }, [dirty]);
+
   const currency = instrument.quoteCcy;
   const unit = SYMBOL[currency];
   const finished = view.status === "finished";
   const nothingToSell = side === "sell" && !(context.heldQty > 0);
+
+  // The foot covers the bottom of the form: a field that takes the focus is scrolled clear of it,
+  // with the line of help under it. The foot grows while the player types (the total appears, then a
+  // warning): the field being typed in is then kept clear of it too.
+  const footRef = useRef<HTMLDivElement | null>(null);
+  const [footHeight, setFootHeight] = useState(0);
+  useEffect(() => {
+    const foot = footRef.current;
+    if (!foot) return;
+    let frame = 0;
+    const measure = (): void => {
+      setFootHeight(Math.round(foot.getBoundingClientRect().height));
+      cancelAnimationFrame(frame);
+      // One frame later: the form knows the new height of its foot by then.
+      frame = requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement && formRef.current?.contains(active)) active.scrollIntoView({ block: "nearest" });
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(foot);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [nothingToSell]);
 
   const update = (patch: Partial<Fields>): void => {
     setFields((current) => ({ ...current, ...patch }));
@@ -109,7 +156,8 @@ export function OrderTicket({
     return `${formatPct((value / context.lastClose - 1) * 100)} par rapport au dernier cours`;
   };
   const touch = (field: TicketField): void => setTouched((current) => (current.has(field) ? current : new Set(current).add(field)));
-  const errorOf = (field: TicketField): string | undefined => (submitted || touched.has(field) ? check.errors[field] : undefined);
+  const errorOf = (field: TicketField): string | undefined =>
+    fieldErrorShown(fields[field], { submitted, touched: touched.has(field) }) ? check.errors[field] : undefined;
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -120,20 +168,47 @@ export function OrderTicket({
       requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
       return;
     }
-    const outcome = await placeOrder(check.request);
+    const replaced = check.replaces;
+    // The new order first, then the protections it replaces: the position is never left without one.
+    const { placed: outcome, kept } = await placeReplacing(
+      check.request,
+      replaced.map((order) => order.id),
+    );
     if (outcome.ok) {
       setFields((current) => ({ ...EMPTY_DRAFT, sizing: current.sizing }));
       setTouched(new Set());
       setSubmitted(false);
-      setFeedback({
-        tone: "success",
-        text: outcome.replayed
-          ? "La connexion a été coupée pendant l'envoi, mais ton ordre était bien arrivé. Vérifie-le dans « Ordres en attente »."
-          : type === "market"
-            ? "Ordre enregistré. Il s'exécutera à la prochaine ouverture du marché : passe au jour suivant pour le voir."
-            : "Ordre enregistré. Il attend son prix : tu le retrouves dans « Ordres en attente ».",
-        nextDay: !outcome.replayed && type === "market",
-      });
+      // "l'ancien stop-loss", "les anciens objectifs": what the new order was to take the place of.
+      const several = replaced.length > 1;
+      const kind = type === "stop" ? "stop-loss" : several ? "objectifs" : "objectif";
+      const old = several ? `les anciens ${kind}` : `l'ancien ${kind}`;
+      if (outcome.replayed) {
+        setFeedback({
+          tone: "success",
+          text:
+            "La connexion a été coupée pendant l'envoi, mais ton ordre était bien arrivé. Vérifie-le dans « Ordres en attente »." +
+            (replaced.length > 0 ? ` Par prudence, ${old} ${several ? "n'ont pas été annulés" : "n'a pas été annulé"} : fais-le toi-même si le nouveau est bien là.` : ""),
+        });
+      } else if (kept.length > 0) {
+        setFeedback({
+          tone: "error",
+          text: `Ton nouvel ordre est en place, mais ${old} ${several ? "n'ont pas pu être annulés" : "n'a pas pu être annulé"}. Annule-${several ? "les" : "le"} dans « Ordres en attente ».`,
+        });
+      } else if (replaced.length > 0) {
+        setFeedback({
+          tone: "success",
+          text: `${type === "stop" ? "Stop-loss remplacé" : "Objectif de gain remplacé"} : le nouveau est en place, ${old} ${several ? "sont annulés" : "est annulé"}. Tu le retrouves dans « Ordres en attente ».`,
+        });
+      } else {
+        setFeedback({
+          tone: "success",
+          text:
+            type === "market"
+              ? "Ordre enregistré. Il s'exécutera à la prochaine ouverture du marché : passe au jour suivant pour le voir."
+              : "Ordre enregistré. Il attend son prix : tu le retrouves dans « Ordres en attente ».",
+          nextDay: type === "market",
+        });
+      }
       return;
     }
     if (outcome.reason === "offline") {
@@ -146,7 +221,18 @@ export function OrderTicket({
   };
 
   return (
-    <form ref={formRef} onSubmit={(event) => void onSubmit(event)} noValidate className="@container flex flex-col gap-3" aria-labelledby={headingId}>
+    <form
+      ref={formRef}
+      id={TICKET_ID}
+      // "Vendre" and "Protéger" on a position lead here: the ticket takes the focus, clear of the bar that stays on screen on a phone.
+      tabIndex={-1}
+      onSubmit={(event) => void onSubmit(event)}
+      noValidate
+      style={{ "--ticket-foot": `${footHeight}px` } as CSSProperties}
+      // The margin under a field is the foot, plus the room of the help written under the field.
+      className="@container flex scroll-mt-56 flex-col gap-3 outline-none sm:scroll-mt-4 [&_input]:scroll-mb-[calc(var(--ticket-foot)+4rem)]"
+      aria-labelledby={headingId}
+    >
       <div>
         <h2 id={headingId} className="text-sm font-semibold text-ink">
           Passer un ordre sur {instrument.name}
@@ -222,7 +308,7 @@ export function OrderTicket({
               onChange={(event) => update({ amount: event.target.value })}
               onBlur={() => touch("amount")}
               error={errorOf("amount")}
-              hint={`Liquidités disponibles (ton argent non investi) : ${formatEur(context.cashEur)}`}
+              hint={cashHint(cash)}
               action={
                 <QuickChoice onClick={() => update({ sizing: "qty" })} disabled={finished}>
                   Saisir une quantité
@@ -301,42 +387,61 @@ export function OrderTicket({
 
           {check.estimate ? <EstimateBlock estimate={check.estimate} side={side} instrument={instrument} feeRate={view.feeRate} fx={context.fx} /> : null}
 
-          {check.warnings.map((warning) => (
-            <Warning key={warning}>{warning}</Warning>
-          ))}
+          {/* The total, what to know before sending, the button and the answer to the last order: always in view.
+              In a window too low to leave the form any room above it (the `squat` variant), it scrolls with the form. */}
+          <div ref={footRef} className={cx(SIDE_FOOT, "flex flex-col gap-2 squat:static")}>
+            {check.estimate ? (
+              <p className="num flex items-baseline justify-between gap-3 text-xs font-semibold text-ink">
+                <span className="min-w-0">{side === "buy" ? "Coût total en euros, frais compris" : "Tu recevras environ, frais déduits"}</span>
+                <span className="flex-none">{formatEur(check.estimate.totalEur)}</span>
+              </p>
+            ) : null}
 
-          {submitted && check.formError ? (
-            <p role="alert" className="flex gap-2 text-xs text-ink">
-              <TriangleAlert {...ICON} className="mt-px flex-none text-down" />
-              <span>{check.formError}</span>
-            </p>
-          ) : null}
+            {check.replaceNotice !== null ? (
+              <p className="flex gap-2 text-xs text-ink">
+                <Replace {...ICON} className="mt-px flex-none text-ink-2" />
+                <span className="num min-w-0">{check.replaceNotice}</span>
+              </p>
+            ) : null}
 
-          <Button type="submit" busy={placing} disabled={finished || !synced} className="w-full">
-            {submitLabel(side, type, check, instrument)}
-          </Button>
-          {!synced && !finished ? <p className="text-xs text-ink-2">Connexion au serveur en cours : les ordres reprendront dès qu'elle est rétablie.</p> : null}
+            {check.warnings.map((warning) => (
+              <Warning key={warning}>{warning}</Warning>
+            ))}
+
+            {submitted && check.formError ? (
+              <p role="alert" className="flex gap-2 text-xs text-ink">
+                <TriangleAlert {...ICON} className="mt-px flex-none text-down" />
+                <span>{check.formError}</span>
+              </p>
+            ) : null}
+
+            <Button type="submit" busy={placing} disabled={finished || !synced} className="w-full">
+              {submitLabel(side, type, check, instrument)}
+            </Button>
+            {!synced && !finished ? <p className="text-xs text-ink-2">Connexion au serveur en cours : les ordres reprendront dès qu'elle est rétablie.</p> : null}
+
+            {/* Always in the page, so that what is written in it is announced; empty, it takes no room. */}
+            <div aria-live="polite" className="empty:-mt-2">
+              {feedback ? (
+                <p className="flex gap-2 text-xs text-ink">
+                  {feedback.tone === "success" ? (
+                    <CircleCheck {...ICON} className="mt-px flex-none text-ink" />
+                  ) : (
+                    <TriangleAlert {...ICON} className="mt-px flex-none text-down" />
+                  )}
+                  <span>{feedback.text}</span>
+                </p>
+              ) : null}
+              {feedback?.nextDay ? (
+                <Button variant="secondary" size="compact" onClick={stepOneDay} disabled={!synced || advancing || finished} className="mt-2">
+                  <StepForward {...ICON} />
+                  Passer au jour suivant
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </>
       )}
-
-      <div aria-live="polite">
-        {feedback ? (
-          <p className="flex gap-2 text-xs text-ink">
-            {feedback.tone === "success" ? (
-              <CircleCheck {...ICON} className="mt-px flex-none text-ink" />
-            ) : (
-              <TriangleAlert {...ICON} className="mt-px flex-none text-down" />
-            )}
-            <span>{feedback.text}</span>
-          </p>
-        ) : null}
-        {feedback?.nextDay ? (
-          <Button variant="secondary" size="compact" onClick={stepOneDay} disabled={!synced || advancing || finished} className="mt-2">
-            <StepForward {...ICON} />
-            Passer au jour suivant
-          </Button>
-        ) : null}
-      </div>
     </form>
   );
 }
@@ -354,6 +459,10 @@ function QuickChoice({ children, ...rest }: { children: string; onClick: () => v
   );
 }
 
+/**
+ * What the order amounts to: the quantity, the fees, the exchange rate. The total they add up to is
+ * in the foot of the ticket, beside the button, where it stays in view.
+ */
 function EstimateBlock({
   estimate,
   side,
@@ -380,8 +489,6 @@ function EstimateBlock({
             <dd className="m-0 text-right text-ink">1&nbsp;$ = {formatNumber(fx, { digits: 4 })}&nbsp;€</dd>
           </>
         ) : null}
-        <dt className="font-semibold text-ink">{side === "buy" ? "Coût total en euros, frais compris" : "Tu recevras environ, frais déduits"}</dt>
-        <dd className="m-0 text-right font-semibold text-ink">{formatEur(estimate.totalEur)}</dd>
       </dl>
       <p className="mt-1.5 text-xs text-ink-2">{estimateCaption(estimate, instrument)}</p>
     </div>

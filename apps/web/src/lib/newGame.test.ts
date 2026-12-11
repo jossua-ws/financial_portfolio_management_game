@@ -38,6 +38,24 @@ describe("the period of a custom game", () => {
     }
     expect(latestStart("2026-11-30", 1)).toBe("2026-11-01");
   });
+
+  it("does not stop short of the latest start when the period ends in a short month", () => {
+    // A month before 29 February is 29 January, but the 30th and the 31st also end on 28 February.
+    expect(periodEnd("2024-01-31", 1)).toBe("2024-02-28");
+    expect(latestStart("2024-02-28", 1)).toBe("2024-01-31");
+    expect(latestStart("2023-02-27", 1)).toBe("2023-01-31");
+    expect(latestStart("2024-04-29", 3)).toBe("2024-01-31");
+    // Whatever the end and the duration: the start found fits, and the next day does not.
+    for (const end of ["2024-02-28", "2024-02-29", "2023-02-27", "2023-02-28", "2024-04-29", "2024-06-29", "2025-11-29", "2026-11-30"]) {
+      for (const months of [1, 3, 6, 12]) {
+        const start = latestStart(end, months);
+        const next = new Date(`${start}T00:00:00Z`);
+        next.setUTCDate(next.getUTCDate() + 1);
+        expect(periodEnd(start, months) <= end, `${end}, ${months} months`).toBe(true);
+        expect(periodEnd(next.toISOString().slice(0, 10), months) > end, `${end}, ${months} months`).toBe(true);
+      }
+    }
+  });
 });
 
 describe("assets by date", () => {
@@ -65,13 +83,15 @@ describe("the stake", () => {
 });
 
 describe("the custom game form", () => {
-  const form = { start: "2020-01-02", months: 6 as const, instrumentIds: ["MC.PA", "AAPL"], stake: "1000" };
+  const form = { start: "2020-01-02", months: 6 as const, instrumentIds: ["MC.PA", "AAPL"], stake: "1000", opponent: "prudent" as const };
 
   it("builds the request and the period when everything is right", () => {
     const check = checkCustomGame(form, universe, 5_000);
     expect(check.errors).toEqual({});
     expect(check.end).toBe("2020-07-01");
-    expect(check.body).toEqual({ kind: "custom", start: "2020-01-02", months: 6, instrumentIds: ["MC.PA", "AAPL"], stakeEur: 1000 });
+    expect(check.body).toEqual({ kind: "custom", start: "2020-01-02", months: 6, instrumentIds: ["MC.PA", "AAPL"], stakeEur: 1000, opponent: "prudent" });
+    // Playing alone is said, not left out.
+    expect(checkCustomGame({ ...form, opponent: "none" }, universe, 5_000).body?.opponent).toBe("none");
   });
 
   it("keeps the start date inside what the prices cover for the chosen duration", () => {

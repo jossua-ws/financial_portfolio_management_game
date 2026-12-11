@@ -7,6 +7,7 @@ import type { SessionView } from "@portfolio-game/protocol";
 import { gameDayNumber } from "../../lib/sessionView.ts";
 import { useGame } from "../../stores/game.ts";
 import { ICON } from "../ui.tsx";
+import { FEED_ID } from "./layout.ts";
 
 /** Enough for a busy day: a few executions and the protections they create. */
 const SHOWN = 5;
@@ -16,7 +17,15 @@ export function Feed({ view }: { view: SessionView }) {
   const autoPaused = useGame((state) => state.autoPaused);
   const items = feed.slice(0, SHOWN);
   return (
-    <section aria-labelledby="titre-fil" aria-live="polite" className={items.length === 0 ? "sr-only" : undefined}>
+    // The line under the clock leads here when the game pauses itself: on a phone the margin keeps the
+    // title clear of the part of the bar that stays on screen.
+    <section
+      id={FEED_ID}
+      tabIndex={-1}
+      aria-labelledby="titre-fil"
+      aria-live="polite"
+      className={items.length === 0 ? "sr-only" : "scroll-mt-56 outline-none sm:scroll-mt-4"}
+    >
       <h2 id="titre-fil" className="text-sm font-semibold text-ink">
         Ce qui vient de se passer
       </h2>

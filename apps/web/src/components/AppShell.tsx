@@ -4,11 +4,16 @@
  *
  * The navigation is a list of entries: later ones (tutorial, challenges, profile) are added to NAV.
  * From 768px the entries sit in the bar; under it a "Menu" button opens them as a list.
+ *
+ * The settings are not a place of the game: from 768px they are a gear beside the wallet, with the
+ * other things that are about the player rather than about a game. Under 768px the bar has no room
+ * for it, and the gear would be an icon without its word: the settings are then the last entry of
+ * the menu, named.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
-import { ArrowRight, History, House, Menu, Play, Wallet, X } from "lucide-react";
+import { ArrowRight, History, House, Menu, Play, Settings, Wallet, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
 import type { Paths } from "../lib/env.tsx";
@@ -33,6 +38,8 @@ const NAV: readonly NavEntry[] = [
   { label: "Mes parties", icon: History, to: (paths) => paths.games() },
   { label: "Porte-monnaie", icon: Wallet, to: (paths) => paths.wallet() },
 ];
+
+const SETTINGS_ENTRY: NavEntry = { label: "Réglages", icon: Settings, to: (paths) => paths.settings() };
 
 /** Sets the document title while a screen is shown. */
 export function useTitle(title: string): void {
@@ -185,9 +192,11 @@ const NAV_LINK =
 
 function NavLinks({ onNavigate, stacked = false }: { onNavigate?: () => void; stacked?: boolean }) {
   const paths = usePaths();
+  // In the bar the settings are the gear beside the wallet; in the menu they are an entry like the others.
+  const entries = stacked ? [...NAV, SETTINGS_ENTRY] : NAV;
   return (
     <ul className={cx("m-0 flex list-none p-0", stacked ? "flex-col gap-1" : "items-center gap-1")}>
-      {NAV.map((entry) => (
+      {entries.map((entry) => (
         <li key={entry.label}>
           <NavLink
             to={entry.to(paths)}
@@ -234,6 +243,22 @@ export function AppShell() {
           </nav>
           <div className="ml-auto flex flex-none items-center gap-2">
             <WalletChip onOpen={() => setWalletOpen(true)} />
+            <NavLink
+              to={paths.settings()}
+              aria-label="Réglages"
+              title="Réglages"
+              className={({ isActive }) =>
+                cx(
+                  "hidden h-11 w-11 flex-none items-center justify-center gap-2 rounded-control text-sm no-underline transition-colors duration-150 ease-out hover:bg-raised hover:text-ink md:inline-flex desk:h-[34px] desk:w-[34px]",
+                  // From 1024px the bar has room for the word: the gear is no longer the only entry without one.
+                  "lg:w-auto lg:px-3 desk:lg:w-auto",
+                  isActive ? "bg-raised font-semibold text-ink" : "font-medium text-ink-2",
+                )
+              }
+            >
+              <Settings {...ICON} size={18} className="flex-none" />
+              <span className="hidden lg:inline">Réglages</span>
+            </NavLink>
             <button
               type="button"
               onClick={() => setMenuOpen((open) => !open)}

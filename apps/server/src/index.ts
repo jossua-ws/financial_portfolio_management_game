@@ -11,11 +11,18 @@
  * DB_PATH=C:/Temp/try/app.db PORT=3101 npm run start -w @portfolio-game/server
  * The file and its folder are created when missing; a relative path is read from the working
  * directory. Only this entry point reads it: the data:* scripts always work on data/app.db.
+ *
+ * The API keys the player enters in the settings are kept out of the database, in secrets.json beside
+ * it (data/secrets.json by default, git-ignored). SECRETS_PATH names another file. The file only
+ * exists while a key is stored. ANTHROPIC_API_KEY, when set, is used for the Claude API as long as no
+ * key was entered in the settings; it does not turn the AI on, which stays off until the player asks.
  */
 import path from "node:path";
 import { buildApp } from "./app.ts";
 import { loadScenario, openMarketData } from "./data/barCache.ts";
+import { DB_PATH, defaultSecretsPath } from "./paths.ts";
 import { parseAllowedOrigins } from "./security/origin.ts";
+import { createFileSecretStore } from "./settings/secretStore.ts";
 
 const HOST = "127.0.0.1";
 const DEFAULT_PORT = 3001;
@@ -27,15 +34,16 @@ function readPort(value: string | undefined): number {
   return port;
 }
 
-/** The database file DB_PATH names, or undefined for the default one. */
-function readDbPath(value: string | undefined): string | undefined {
+/** The file an environment variable names, or undefined when it names none. */
+function readFilePath(value: string | undefined): string | undefined {
   return value === undefined || value.trim() === "" ? undefined : path.resolve(value.trim());
 }
 
 const port = readPort(process.env.PORT);
 // Read before the database is opened: a malformed list stops the start with nothing to close.
 const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
-const dbPath = readDbPath(process.env.DB_PATH);
+const dbPath = readFilePath(process.env.DB_PATH);
+const secretsPath = readFilePath(process.env.SECRETS_PATH) ?? defaultSecretsPath(dbPath ?? DB_PATH);
 const { db, cache } = openMarketData({ dbPath });
 const app = await buildApp({
   db,
@@ -43,6 +51,9 @@ const app = await buildApp({
   now: () => new Date(),
   logger: true,
   allowedOrigins,
+  secrets: createFileSecretStore(secretsPath),
+  // The one variable the app reads, handed over by name: nothing else of the environment goes further.
+  env: { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY },
 });
 
 /** How long a clean shutdown may take before the process is ended anyway. */

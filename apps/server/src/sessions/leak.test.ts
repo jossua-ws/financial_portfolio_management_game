@@ -8,10 +8,12 @@
  * was told it, before the first day; a summary states it in `start` and `end`, and the title of a
  * custom or a quick game spells it out. It says when the game ends, never what a price does.
  */
-import type { Command, Scenario, SessionState } from "@portfolio-game/engine";
-import { applyCommand, createSession } from "@portfolio-game/engine";
+import type { BotProfileId, BotRun, Command, Scenario, SessionState } from "@portfolio-game/engine";
+import { applyCommand, createBotRun, createSession, decideBot, runBuyAndHold, settledCards, stepBot } from "@portfolio-game/engine";
 import { ClientMessage } from "@portfolio-game/protocol";
 import type {
+  DebriefResponse,
+  DemosResponse,
   DiscardSessionResponse,
   ServerMessage,
   SessionResultResponse,
@@ -21,12 +23,13 @@ import type {
 } from "@portfolio-game/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Outbound, StartOptions, TestApp, TestSocket } from "../testing/harness.ts";
-import { cleanup, cmdId, createGame, createGameFrom, fixedRandom, startApp } from "../testing/harness.ts";
+import { BOT_MARKET, cleanup, cmdId, createGame, createGameFrom, fixedRandom, startApp } from "../testing/harness.ts";
+import { formatFrenchDate } from "./period.ts";
 
 afterEach(cleanup);
 
 /** Static lists that exist outside any game: their length says nothing about a game's calendar. */
-const CATALOGUE: ReadonlySet<string> = new Set(["/api/universe", "/api/presets"]);
+const CATALOGUE: ReadonlySet<string> = new Set(["/api/universe", "/api/presets", "/api/demos"]);
 
 function walk(value: unknown, path: string, visit: (value: unknown, path: string) => void): void {
   visit(value, path);
@@ -69,6 +72,10 @@ function publicDatePaths(url: string, body: unknown): Set<string> {
     paths.add("$.latestEnd");
     const instruments = (body as Partial<UniverseResponse> | null)?.instruments;
     if (Array.isArray(instruments)) instruments.forEach((_instrument, index) => paths.add(`$.instruments[${index}].playableFrom`));
+  } else if (url === "/api/demos") {
+    // The period of a demonstration is told in the catalogue, before it starts.
+    const demos = (body as Partial<DemosResponse> | null)?.demos;
+    if (Array.isArray(demos)) demos.forEach((_demo, index) => summaryAt(`$.demos[${index}]`));
   }
   return paths;
 }
@@ -216,7 +223,16 @@ function startAuditedPreset(presetId: string, stakeEur: number): Promise<Audited
 
 /** The read-only addresses a client may poll at any time during a game. */
 async function pollEverything(game: AuditedGame): Promise<void> {
-  for (const url of ["/api/health", "/api/universe", "/api/wallet", "/api/sessions", `/api/sessions/${game.sessionId}`, `/api/sessions/${game.sessionId}/result`]) {
+  for (const url of [
+    "/api/health",
+    "/api/universe",
+    "/api/demos",
+    "/api/wallet",
+    "/api/sessions",
+    `/api/sessions/${game.sessionId}`,
+    `/api/sessions/${game.sessionId}/result`,
+    `/api/sessions/${game.sessionId}/debrief`,
+  ]) {
     await game.rest(url);
   }
 }
@@ -487,5 +503,461 @@ describe("no payload goes beyond the current day", () => {
     expect(game.mirror().day).toBe(reached);
     expect(((await game.rest("/api/sessions")) as SessionsResponse).sessions).toEqual([]);
     expect(game.audited()).toBeGreaterThan(15);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------------ the bot */
+
+/**
+ * The same invariant for the bot that plays beside the player, or in a demonstration. The scenario
+ * is not all there is to hide any more: the bot's books are computed on the server, day by day, and
+ * most of them must stay there.
+ *
+ * - In a game in progress, the only thing that may leave about the opponent is its equity at the
+ *   close of each day the player has reached: no card, no order, no fill, no position, no cash.
+ * - In a demonstration the bot's books are the show, up to the day shown and not a day further.
+ * - The result of a finished game reveals the opponent's play up to the day the game ended on.
+ *
+ * The audit is on figures. The bot's whole game is played here, by the engine, and every number its
+ * books ever hold is collected: sizes, quantities, fees, cash, stop levels, indicator values. A
+ * payload that carries one of them, where it has no right to be, is a leak, wherever it sits in the
+ * tree and whatever the field is called. Whole numbers are left out (a period, a day, the stake say
+ * nothing), and so is everything the payload may rightly hold on that day.
+ */
+
+/** Every number a value holds, at any depth. */
+function numbersIn(value: unknown): Set<number> {
+  const numbers = new Set<number>();
+  walk(value, "$", (item) => {
+    if (typeof item === "number") numbers.add(item);
+  });
+  return numbers;
+}
+
+/** Everything a bot's books hold on one day: its account, its cards, the orders it sent. */
+function bookNumbers(run: BotRun): Set<number> {
+  return numbersIn({ account: run.state.account, cards: run.cards, commands: run.commands });
+}
+
+interface BotTrace {
+  /** The run on each day, before and after the decisions it takes on that day's close. */
+  byDay: Map<number, { run: BotRun; decided: BotRun }>;
+  /** The run on the last day of the scenario. */
+  whole: BotRun;
+  /** Every number its books hold on any day of the whole game. */
+  everything: Set<number>;
+}
+
+/** Plays a bot over the whole scenario, keeping its books of every day. */
+function traceBot(scenario: Scenario, profile: BotProfileId): BotTrace {
+  const byDay = new Map<number, { run: BotRun; decided: BotRun }>();
+  const everything = new Set<number>();
+  let run = createBotRun(scenario, profile);
+  for (;;) {
+    const decided = decideBot(scenario, run).run;
+    byDay.set(run.state.day, { run, decided });
+    for (const number of bookNumbers(decided)) everything.add(number);
+    if (decided.state.status !== "active") break;
+    run = stepBot(scenario, decided).run;
+  }
+  for (const point of run.state.equityByDay) everything.add(point);
+  return { byDay, whole: run, everything };
+}
+
+/** The numbers of `payload` that are in `secret` and not in `allowed`. Whole numbers tell nothing and are skipped. */
+function secretNumbers(payload: Outbound, secret: ReadonlySet<number>, allowed: ReadonlySet<number>): string[] {
+  if (payload.raw === "") return [];
+  let body: unknown;
+  try {
+    body = JSON.parse(payload.raw);
+  } catch {
+    return [];
+  }
+  const problems: string[] = [];
+  walk(body, "$", (value, path) => {
+    if (typeof value === "number" && !Number.isInteger(value) && secret.has(value) && !allowed.has(value)) {
+      problems.push(`${payload.url}: a figure of the bot's books (${value}) at ${path}`);
+    }
+  });
+  return problems;
+}
+
+/** The fields only a card has. None of them may appear, even empty, where cards are not shown. */
+const CARD_FIELDS = ["importance", "referencePrice", "invalidation", "confidence", "orderIds", "limitedBy", "riskEur", "weightPct"];
+
+/**
+ * What a payload of a game in progress reveals of the opponent beyond its curve. `visible` is the
+ * number of equity points the player's own curve has.
+ */
+function opponentLeaks(payload: Outbound, visible: number): string[] {
+  const problems: string[] = [];
+  for (const field of CARD_FIELDS) if (payload.raw.includes(`"${field}"`)) problems.push(`${payload.url}: the field "${field}" of a card`);
+  let body: unknown;
+  try {
+    body = payload.raw === "" ? undefined : JSON.parse(payload.raw);
+  } catch {
+    return problems;
+  }
+  walk(body, "$", (value, path) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+    const node = value as Record<string, unknown>;
+    for (const key of ["cards", "newCards"]) if (key in node && node[key] !== null) problems.push(`${payload.url}: cards at ${path}.${key}`);
+    if ("bot" in node && node.bot !== null && JSON.stringify(Object.keys(node.bot as object)) !== '["profile"]') problems.push(`${payload.url}: more than the bot's name at ${path}.bot`);
+    if ("opponent" in node && typeof node.opponent === "object" && node.opponent !== null) problems.push(`${payload.url}: the opponent's play at ${path}.opponent`);
+    for (const key of ["opponentEquityByDay", "newOpponentEquity"]) {
+      const curve = node[key];
+      if (Array.isArray(curve) && curve.length > visible) problems.push(`${payload.url}: ${curve.length} points of the opponent's curve at ${path}.${key}, ${visible} days are played`);
+    }
+  });
+  return problems;
+}
+
+/** The dated things a payload holds beyond `day`: a card, a fill, an order, an event. */
+function datedAfter(payload: Outbound, day: number): string[] {
+  const problems: string[] = [];
+  let body: unknown;
+  try {
+    body = payload.raw === "" ? undefined : JSON.parse(payload.raw);
+  } catch {
+    return problems;
+  }
+  walk(body, "$", (value, path) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+    const node = value as Record<string, unknown>;
+    // Cards, fills and day events carry `day`; orders carry `createdDay`. The view's own `day` is the current one.
+    for (const key of ["day", "createdDay"]) {
+      const dated = node[key];
+      if (typeof dated === "number" && dated > day) problems.push(`${payload.url}: something dated day ${dated} at ${path}.${key}, the day shown is ${day}`);
+    }
+  });
+  return problems;
+}
+
+function marketNumbers(scenario: Scenario, day: number): Set<number> {
+  const numbers = numbersOf(scenario, 0, day + 1);
+  numbers.add(scenario.feeRate);
+  return numbers;
+}
+
+function union(...sets: ReadonlySet<number>[]): Set<number> {
+  const all = new Set<number>();
+  for (const set of sets) for (const number of set) all.add(number);
+  return all;
+}
+
+const botGame = (opponent: BotProfileId): Json => ({ kind: "custom", start: "2021-03-01", months: 3, instrumentIds: ["AAPL", "MC.PA", "BTCUSDT"], stakeEur: 10_000, opponent });
+
+describe("the opponent's books stay on the server while the game is played", () => {
+  it("the auditor flags a card, an order, a fill, a position, the cash and a future point of the bot, and not its curve so far", async () => {
+    const game = await startAuditedGame(botGame("aggressive"), { scenario: BOT_MARKET });
+    const { scenario } = game;
+    const trace = traceBot(scenario, "aggressive");
+    const day = scenario.startIndex - 1 + 20;
+    const shown = trace.byDay.get(day)?.run;
+    if (!shown) throw new Error("the bot has no books on that day");
+    const allowed = union(marketNumbers(scenario, day), new Set(shown.state.equityByDay));
+    const audit = (body: unknown): string[] => {
+      const payload: Outbound = { channel: "ws", url: "/ws", raw: JSON.stringify(body) };
+      return [...secretNumbers(payload, trace.everything, allowed), ...opponentLeaks(payload, shown.state.equityByDay.length)];
+    };
+
+    // This market makes the bot trade: there is something to hide.
+    expect(shown.cards.length).toBeGreaterThan(2);
+    expect(shown.state.account.fills.length).toBeGreaterThan(1);
+    expect(Object.keys(shown.state.account.positions).length).toBeGreaterThan(0);
+
+    expect(audit({ bot: { profile: "aggressive" }, opponentEquityByDay: shown.state.equityByDay, cards: null })).toEqual([]);
+    expect(audit({ notes: [shown.cards[0]] }).length).toBeGreaterThan(0);
+    expect(audit({ anything: shown.state.account.orders[0] }).length).toBeGreaterThan(0);
+    expect(audit({ anything: shown.state.account.fills[0] }).length).toBeGreaterThan(0);
+    expect(audit({ held: Object.values(shown.state.account.positions)[0] }).length).toBeGreaterThan(0);
+    expect(audit({ x: shown.state.account.cashEur })).toHaveLength(1);
+    expect(audit({ x: trace.whole.state.equityByDay[shown.state.equityByDay.length] })).toHaveLength(1);
+    expect(audit({ opponentEquityByDay: trace.whole.state.equityByDay.slice(0, shown.state.equityByDay.length + 1) }).length).toBeGreaterThanOrEqual(2);
+    expect(audit({ cards: [] })).toHaveLength(1);
+    expect(audit({ bot: { profile: "aggressive", cashEur: 1 } })).toHaveLength(1);
+    expect(audit({ opponent: { profile: "aggressive" } })).toHaveLength(1);
+  });
+
+  it.each(["balanced", "aggressive"] as const)("against the %s bot: nothing but its curve, and never a point later than the current day", async (profile) => {
+    const game = await startAuditedGame(botGame(profile), { scenario: BOT_MARKET });
+    const { scenario, sessionId, test } = game;
+    const trace = traceBot(scenario, profile);
+    let audited = 0;
+
+    /** Audits what was sent since the last call against the bot's books, on the day the player is on. */
+    function auditOpponent(payloads: Outbound[]): void {
+      const state = game.mirror();
+      const curve = trace.byDay.get(state.day)?.run.state.equityByDay ?? [];
+      // What the payloads may rightly hold: the market so far, the player's own books, the bot's curve so far.
+      const allowed = union(marketNumbers(scenario, state.day), numbersIn(state), new Set(curve));
+      audited += payloads.length;
+      expect(payloads.flatMap((payload) => [...secretNumbers(payload, trace.everything, allowed), ...opponentLeaks(payload, state.equityByDay.length)])).toEqual([]);
+    }
+    // `game` audits the calendar and empties the list: the payloads are kept aside for the second audit.
+    const kept: Outbound[] = [];
+    const push = test.outbound.push.bind(test.outbound);
+    test.outbound.push = (...payloads: Outbound[]) => {
+      kept.push(...payloads);
+      return push(...payloads);
+    };
+    const step = async (send: () => Promise<unknown>): Promise<void> => {
+      await send();
+      auditOpponent(kept.splice(0));
+    };
+    const poll = async (): Promise<void> => {
+      for (const url of ["/api/wallet", "/api/demos", "/api/settings", "/api/sessions", `/api/sessions/${sessionId}`, `/api/sessions/${sessionId}/result`, `/api/sessions/${sessionId}/debrief`]) {
+        await step(() => game.rest(url));
+      }
+    };
+
+    await poll();
+    await step(async () => expectExactSnapshot(game, await game.send({ t: "hello", sessionId })));
+    // The player's own orders, on amounts the bot never uses.
+    await step(() => game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "MC.PA", side: "buy", type: "market", amountEur: 1_234.56 } }));
+    await step(() => game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "BTCUSDT", side: "buy", type: "market", amountEur: 777.77 } }));
+
+    // Day by day at first, as the interface plays, then in longer strides.
+    for (let index = 0; index < 12; index++) await step(() => advance(game, 1));
+    await poll();
+    await step(async () => expectExactSnapshot(game, await game.send({ t: "hello", sessionId })));
+    const repeated = { t: "advance", cmdId: cmdId("repeat"), days: 9 };
+    await step(() => game.send(repeated));
+    await step(async () => expectExactSnapshot(game, await game.send(repeated)));
+    await step(() => game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "BTCUSDT", side: "sell", type: "market", qty: 0.0123 } }));
+    await step(() => advance(game, 17));
+    await poll();
+    await step(() => game.send("not json"));
+
+    // The bot has been busy all along, and none of it showed.
+    const reached = game.mirror().day;
+    const books = trace.byDay.get(reached)?.run;
+    expect(books?.cards.length).toBeGreaterThan(3);
+    expect(books?.state.account.fills.length).toBeGreaterThan(2);
+    expect(scenario.days.length - 1 - reached).toBeGreaterThan(30);
+    expect(audited).toBeGreaterThan(40);
+
+    // Another connection, which has seen nothing so far, is told no more.
+    const again = await test.connect();
+    await step(() => again.ask({ t: "hello", sessionId }));
+    expect(game.mirror().day).toBe(reached);
+
+    // To the last day of the period: every tick on the way, the last one included, carries the curve
+    // of the days it reveals and nothing else of the bot.
+    const before = audited;
+    while (game.mirror().status === "active") await step(() => advance(game, 30));
+    const last = scenario.days.length - 1;
+    expect(game.mirror().day).toBe(last);
+    expect(audited).toBeGreaterThan(before + 1);
+    // The game is over. Opened again, it still shows the curve alone, now whole: the rest of the
+    // bot's play is for the result to tell.
+    await step(async () => expectExactSnapshot(game, await game.send({ t: "hello", sessionId })));
+    await step(() => again.ask({ t: "hello", sessionId }));
+    await step(() => game.rest(`/api/sessions/${sessionId}`));
+    await step(() => game.rest("/api/sessions"));
+
+    // The result reveals the bot's whole play, as the engine computes it, and it is the same game.
+    const result = (await game.rest(`/api/sessions/${sessionId}/result`)) as SessionResultResponse;
+    kept.splice(0);
+    expect(trace.whole.state.status).toBe("finished");
+    expect(result.opponent?.equityByDay).toEqual(trace.whole.state.equityByDay);
+    expect(result.opponent?.cards).toEqual(settledCards(trace.whole));
+    expect(result.opponent?.fills).toEqual(trace.whole.state.account.fills);
+    expect(result.equityByDay).toEqual(game.mirror().equityByDay);
+
+    // After a restart nothing of the bot's play is in memory: its curve is computed again for the
+    // snapshot, to the last day, and comes out the same, with nothing else beside it.
+    await test.stop();
+    const restarted = await startApp({ dbPath: test.dbPath, scenario: BOT_MARKET });
+    const reopened = await restarted.connect();
+    const snapshot = await reopened.ask({ t: "hello", sessionId });
+    if (snapshot.t !== "snapshot") throw new Error(`Expected a snapshot, received ${snapshot.t}`);
+    expect(snapshot.view).toMatchObject({ status: "finished", day: last, bot: { profile }, cards: null });
+    expect(snapshot.view.opponentEquityByDay).toEqual(trace.whole.state.equityByDay);
+    const state = game.mirror();
+    const allowed = union(marketNumbers(scenario, last), numbersIn(state), new Set(trace.whole.state.equityByDay));
+    const payloads = restarted.outbound.splice(0);
+    expect(payloads).toHaveLength(1);
+    expect(payloads.flatMap((payload) => [...leaks(payload, scenario, last), ...secretNumbers(payload, trace.everything, allowed), ...opponentLeaks(payload, state.equityByDay.length)])).toEqual([]);
+  });
+});
+
+describe("a demonstration shows the bot's books up to the day shown, and nothing dated after it", () => {
+  it.each(["balanced", "aggressive"] as const)("with the %s bot, from the first day to the last", async (profile) => {
+    const test = await startApp({ scenario: BOT_MARKET });
+    const sessionId = await createGameFrom(test, { kind: "demo", demoId: "vagues", profile });
+    const loaded = test.loader.scenarios[0];
+    if (!loaded) throw new Error("no scenario was loaded");
+    const scenario: Scenario = loaded;
+    const trace = traceBot(scenario, profile);
+    const socket = await test.connect();
+    let day = scenario.startIndex - 1;
+    let audited = 0;
+
+    function audit(): void {
+      const shown = trace.byDay.get(day)?.decided;
+      if (!shown) throw new Error(`the bot has no books on day ${day}`);
+      // What may be shown on that day: the market so far, and the bot's books as they stand.
+      const allowed = union(marketNumbers(scenario, day), bookNumbers(shown), new Set(shown.state.equityByDay));
+      const payloads = test.outbound.splice(0);
+      audited += payloads.length;
+      expect(
+        payloads.flatMap((payload) => [...leaks(payload, scenario, day), ...secretNumbers(payload, trace.everything, allowed), ...datedAfter(payload, day)]),
+      ).toEqual([]);
+    }
+    const poll = async (): Promise<void> => {
+      for (const url of ["/api/demos", "/api/wallet", "/api/sessions", `/api/sessions/${sessionId}`, `/api/sessions/${sessionId}/result`, `/api/sessions/${sessionId}/debrief`]) {
+        await test.rest("GET", url);
+      }
+      audit();
+    };
+
+    // The answer to the creation, then the first snapshot.
+    audit();
+    const hello = await socket.ask({ t: "hello", sessionId });
+    audit();
+    if (hello.t !== "snapshot") throw new Error("the demonstration did not open");
+    await poll();
+
+    let status = "active";
+    let strides = 0;
+    while (status === "active") {
+      // One day, then as far as the clock goes: both must stop on the day they say they stopped on.
+      const answer = await socket.ask({ t: "advance", cmdId: cmdId("advance"), days: strides % 2 === 0 ? 1 : 30 });
+      if (answer.t !== "tick") throw new Error(`Expected a tick, received ${answer.t}`);
+      expect(answer.newDays).toEqual(scenario.days.slice(day + 1, answer.day + 1));
+      day = answer.day;
+      status = answer.status;
+      audit();
+      strides += 1;
+      if (strides % 5 === 0) {
+        await poll();
+        const snapshot = await socket.ask({ t: "hello", sessionId });
+        audit();
+        if (snapshot.t !== "snapshot") throw new Error("the demonstration did not reopen");
+        const decided = trace.byDay.get(day)?.decided;
+        if (!decided) throw new Error(`the bot has no books on day ${day}`);
+        // Every card so far while the bot plays; once it is over, the cards of what took place.
+        expect(snapshot.view.cards).toEqual(snapshot.view.status === "finished" ? settledCards(decided) : decided.cards);
+      }
+    }
+
+    expect(day).toBe(scenario.days.length - 1);
+    expect(trace.whole.cards.length).toBeGreaterThan(4);
+    // Enough was sent for the audit to mean something.
+    expect(audited).toBeGreaterThan(30);
+  });
+
+  it("the auditor flags a card, a fill and a point of the days to come", async () => {
+    const test = await startApp({ scenario: BOT_MARKET });
+    await createGameFrom(test, { kind: "demo", demoId: "vagues", profile: "aggressive" });
+    const scenario = test.loader.scenarios[0];
+    if (!scenario) throw new Error("no scenario was loaded");
+    const trace = traceBot(scenario, "aggressive");
+    const day = scenario.startIndex - 1 + 10;
+    const shown = trace.byDay.get(day)?.decided;
+    if (!shown) throw new Error("the bot has no books on that day");
+    const allowed = union(marketNumbers(scenario, day), bookNumbers(shown), new Set(shown.state.equityByDay));
+    const audit = (body: unknown): string[] => {
+      const payload: Outbound = { channel: "ws", url: "/ws", raw: JSON.stringify(body) };
+      return [...secretNumbers(payload, trace.everything, allowed), ...datedAfter(payload, day)];
+    };
+    const laterCard = trace.whole.cards.find((card) => card.day > day);
+    const laterFill = trace.whole.state.account.fills.find((fill) => fill.day > day);
+
+    expect(audit({ cards: shown.cards, account: shown.state.account, equityByDay: shown.state.equityByDay })).toEqual([]);
+    expect(audit({ cards: [laterCard] }).length).toBeGreaterThan(1);
+    expect(audit({ fills: [laterFill] }).length).toBeGreaterThan(1);
+    expect(audit({ equityByDay: trace.whole.state.equityByDay.slice(0, shown.state.equityByDay.length + 1) })).toHaveLength(1);
+  });
+});
+
+describe("the result of a game ended early reveals nothing after the day it ended on", () => {
+  it("neither of the market, nor of the bot, nor of the benchmark, in the result and in the analysis", async () => {
+    const game = await startAuditedGame(botGame("aggressive"), { scenario: BOT_MARKET });
+    const { scenario, sessionId, test } = game;
+    const trace = traceBot(scenario, "aggressive");
+
+    await game.send({ t: "hello", sessionId });
+    await game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "MC.PA", side: "buy", type: "market", amountEur: 4_321.09 } });
+    await game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "BTCUSDT", side: "buy", type: "market", amountEur: 2_222.22 } });
+    await advance(game, 30);
+    await game.send({ t: "place", cmdId: cmdId(), order: { instrumentId: "BTCUSDT", side: "sell", type: "market", qty: 0.0123 } });
+    await advance(game, 12);
+    const endedOn = game.mirror().day;
+    expectExactTick(game, await game.send({ t: "finish", cmdId: cmdId("finish") }), endedOn);
+    expect(scenario.days.length - 1 - endedOn).toBeGreaterThan(30);
+    test.outbound.splice(0);
+
+    // What the end of the game may reveal: the bot's books on that day, its curve and the benchmark's up to it.
+    const books = trace.byDay.get(endedOn)?.run;
+    if (!books) throw new Error("the bot has no books on that day");
+    const wholeHold = runBuyAndHold(scenario).equityByDay;
+    const hold = runBuyAndHold(scenario, endedOn).equityByDay;
+    const secret = union(trace.everything, new Set(wholeHold));
+    const allowed = union(marketNumbers(scenario, endedOn), numbersIn(game.mirror()), bookNumbers(books), new Set(books.state.equityByDay), new Set(hold));
+    // The dates of the days that were never played, as the analysis would write them.
+    const unplayed = scenario.days.slice(endedOn + 1).map(formatFrenchDate);
+    const problemsOf = (payloads: Outbound[]): string[] =>
+      payloads.flatMap((payload) => [
+        ...leaks(payload, scenario, endedOn),
+        ...secretNumbers(payload, secret, allowed),
+        ...datedAfter(payload, endedOn),
+        ...(payload.url.endsWith("/debrief") ? unplayed.filter((date) => payload.raw.includes(date)).map((date) => `${payload.url}: the date of a day that was never played (${date})`) : []),
+      ]);
+
+    const result = (await test.rest("GET", `/api/sessions/${sessionId}/result`)).body as SessionResultResponse;
+    const debrief = (await test.rest("GET", `/api/sessions/${sessionId}/debrief`)).body as DebriefResponse;
+    await test.rest("GET", `/api/sessions/${sessionId}`);
+    await test.rest("GET", "/api/sessions");
+    const socket = await test.connect();
+    await socket.ask({ t: "hello", sessionId });
+    const payloads = test.outbound.splice(0);
+    expect(payloads).toHaveLength(5);
+    expect(problemsOf(payloads)).toEqual([]);
+
+    // There was something to cut: the bot went on trading after that day, and the result does not say so.
+    expect(result.days).toEqual(scenario.days.slice(0, endedOn + 1));
+    // Its cards are those of what took place: a decision whose order the end of the game cancelled is not one.
+    expect(result.opponent?.cards).toEqual(settledCards({ state: applyCommand(scenario, books.state, { type: "finish" }).state, cards: books.cards }));
+    expect(result.opponent?.fills).toEqual(books.state.account.fills);
+    expect(result.opponent?.equityByDay).toEqual(books.state.equityByDay);
+    expect(result.benchmark?.equityByDay).toEqual(hold);
+    expect(trace.whole.cards.length).toBeGreaterThan(books.cards.length);
+    expect(trace.whole.state.account.fills.length).toBeGreaterThan(books.state.account.fills.length);
+    expect(debrief.source).toBe("rules");
+    expect(debrief.content.botLessons.length).toBeGreaterThan(0);
+    // The auditor would have seen the rest: the bot's whole play, or the date of the next day, in these very payloads.
+    const whole: Outbound = { channel: "rest", url: `/api/sessions/${sessionId}/result`, raw: JSON.stringify({ ...result, opponent: { ...result.opponent, cards: trace.whole.cards } }) };
+    expect(problemsOf([whole]).length).toBeGreaterThan(0);
+    const dated: Outbound = { channel: "rest", url: `/api/sessions/${sessionId}/debrief`, raw: JSON.stringify({ ...debrief, note: `Le ${unplayed[0]}, le bot a vendu.` }) };
+    expect(problemsOf([dated])).toHaveLength(1);
+
+    // The same after a restart, when the bot's play is no longer in memory.
+    await test.stop();
+    const restarted = await startApp({ dbPath: test.dbPath, scenario: BOT_MARKET });
+    expect((await restarted.rest("GET", `/api/sessions/${sessionId}/result`)).body).toEqual(result);
+    expect((await restarted.rest("GET", `/api/sessions/${sessionId}/debrief`)).body).toEqual(debrief);
+    expect(problemsOf(restarted.outbound.splice(0))).toEqual([]);
+
+    // The result and the analysis were stored: reading them computed nothing. A connection that opens
+    // the game does make the server play the bot again, for the curve of the snapshot: it is played
+    // to the day the game ended on, not to the last day of the scenario it is frozen with.
+    const reopened = await restarted.connect();
+    const snapshot = await reopened.ask({ t: "hello", sessionId });
+    if (snapshot.t !== "snapshot") throw new Error(`Expected a snapshot, received ${snapshot.t}`);
+    expect(snapshot.view).toMatchObject({ status: "finished", day: endedOn, bot: { profile: "aggressive" }, cards: null });
+    expect(snapshot.view.opponentEquityByDay).toEqual(books.state.equityByDay);
+    expect(snapshot.view.days).toEqual(scenario.days.slice(0, endedOn + 1));
+    await restarted.rest("GET", `/api/sessions/${sessionId}`);
+    await restarted.rest("GET", "/api/sessions");
+    const recomputed = restarted.outbound.splice(0);
+    expect(recomputed).toHaveLength(3);
+    expect(problemsOf(recomputed)).toEqual([]);
+    expect(recomputed.flatMap((payload) => opponentLeaks(payload, books.state.equityByDay.length))).toEqual([]);
+    // The auditor would have seen a curve played one day too far.
+    const tooFar: Outbound = { channel: "ws", url: "/ws", raw: JSON.stringify({ ...snapshot, view: { ...snapshot.view, opponentEquityByDay: trace.whole.state.equityByDay.slice(0, books.state.equityByDay.length + 1) } }) };
+    expect(problemsOf([tooFar])).toHaveLength(1);
+    expect(opponentLeaks(tooFar, books.state.equityByDay.length)).toHaveLength(1);
   });
 });

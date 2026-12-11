@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadScenario } from "../data/barCache.ts";
 import { addDays, daysInRange } from "../data/dates.ts";
 import type { TestApp, TestMarket } from "../testing/harness.ts";
-import { cleanup, cmdId, createGameFrom, fixedRandom, MARKET_LAST_DAY, startApp } from "../testing/harness.ts";
+import { cleanup, cmdId, createGameFrom, fixedRandom, madeUpHistories, MARKET_LAST_DAY, startApp } from "../testing/harness.ts";
 import { latestStart, periodEnd } from "./period.ts";
 
 afterEach(cleanup);
@@ -181,8 +181,28 @@ describe("prices that are not in the cache", () => {
     expect(await wallet(test)).toMatchObject({ balanceEur: 9_000, committedEur: 1_000 });
   });
 
-  it("stop a quick game at its first draw when the providers cannot be reached: another draw would not be answered either", async () => {
-    // The draw is the last period the history holds: its last weeks are not in the cache.
+  it("do not stop a quick game when the providers cannot be reached: the next draw is played from the cache", async () => {
+    // The first draw is the last period the history holds: its last weeks are not in the cache.
+    // The second falls in the middle of the history, which is.
+    const test = await startApp({ market: { cachedUntil: "2010-01-31" }, random: fixedRandom(0.999999, 0, 0, 0, 0.5, 0, 0, 0) });
+    const market = marketOf(test);
+    market.failWith(new Error("fetch failed"));
+
+    const response = await test.rest("POST", "/api/sessions", { body: { kind: "quick", stakeEur: 1_000 } });
+
+    expect(response.status).toBe(201);
+    expect(test.loader.requests).toHaveLength(2);
+    expect(test.loader.requests[0]).toMatchObject({ start: "2009-09-10", end: MARKET_LAST_DAY });
+    // One provider was asked once, for the first draw, and did not answer: the second draw asked for nothing.
+    expect(market.calls).toHaveLength(1);
+    const [game] = await sessions(test);
+    expect(game).toMatchObject({ kind: "quick", status: "active" });
+    expect((game?.end ?? "") <= "2010-01-31").toBe(true);
+    expect((await wallet(test)).entries.map((entry) => entry.kind)).toEqual(["stake", "welcome"]);
+  });
+
+  it("stop a quick game at the second draw that the providers do not answer: the cache will not do without them", async () => {
+    // Both draws are the last period the history holds.
     const test = await startApp({ market: { cachedUntil: "2010-01-31" }, random: fixedRandom(0.999999, 0, 0, 0) });
     const market = marketOf(test);
     market.failWith(new Error("fetch failed"));
@@ -191,10 +211,78 @@ describe("prices that are not in the cache", () => {
 
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: "scenario_unavailable", message: expect.stringContaining("connexion") });
-    expect(test.loader.requests).toHaveLength(1);
-    expect(test.loader.requests[0]).toMatchObject({ start: "2009-09-10", end: MARKET_LAST_DAY });
+    expect(test.loader.requests).toHaveLength(2);
     expect(await sessions(test)).toEqual([]);
     expect((await wallet(test)).entries.map((entry) => entry.kind)).toEqual(["welcome"]);
+  });
+
+  it("are fetched from the day after the last one the cache holds, however far the game is: the stored history keeps no hole", async () => {
+    // The cache stops at the end of 2006. A game of February 2010 reads its history from January 2009:
+    // fetched from there, it would leave two years that nobody asked for, and nothing tells them from
+    // two years of closed markets.
+    const histories = madeUpHistories();
+    // Bitcoin has no price before 2008: there would be nothing of it to put in a cache that stops in 2006.
+    delete histories.BTCUSDT;
+    const test = await startApp({ market: { cachedUntil: "2006-12-31", histories } });
+    const market = marketOf(test);
+    const before = (await test.rest("GET", "/api/universe")).body as UniverseResponse;
+    expect(before.instruments.map((instrument) => instrument.id)).toEqual(["MC.PA", "AAPL", "MSFT"]);
+
+    await createGameFrom(test, custom("2010-02-05", 1, ["AAPL"]));
+
+    expect(market.calls).toEqual([
+      { provider: "yahoo", symbol: "AAPL", from: "2007-01-01", to: "2010-03-04" },
+      { provider: "yahoo", symbol: "EURUSD=X", from: "2007-01-01", to: "2010-03-04" },
+    ]);
+    // Nothing disappeared from the universe: LVMH and Microsoft, whose prices stop in 2006, are
+    // still playable from the same day as before, and so is Apple.
+    const after = (await test.rest("GET", "/api/universe")).body as UniverseResponse;
+    expect(after.instruments).toEqual(before.instruments);
+    expect(after.earliestStart).toBe(before.earliestStart);
+    const fixingsBetween = test.db.prepare("SELECT COUNT(*) AS n FROM bars_daily WHERE instrument_id = 'EURUSD=X' AND date BETWEEN '2007-01-01' AND '2008-12-31'").get();
+    expect(Number(fixingsBetween?.n)).toBeGreaterThan(450);
+  });
+
+  it("are fetched up to the day before the first one the cache holds when the game is earlier than all of it: played backwards, the stored history keeps no hole either", async () => {
+    // A thin cache, as a first game on a recent period leaves it: it begins in 2009. A period proposed
+    // by the game then reads its history from January 2005 to March 2006: fetched as asked, it would
+    // leave three years that nobody asked for between the two, and nothing tells them from three
+    // years of closed markets, nor from a break in the EUR/USD fixings.
+    const early = { id: "early", title: "Printemps 2006", description: "Deux actifs sur un mois.", instrumentIds: ["AAPL", "MC.PA"], start: "2006-03-01", end: "2006-03-31" };
+    const histories = madeUpHistories();
+    const test = await startApp({ market: { cachedFrom: "2009-01-01", histories }, presets: [early] });
+    const market = marketOf(test);
+    const before = (await test.rest("GET", "/api/universe")).body as UniverseResponse;
+    const playableFrom = (universe: UniverseResponse, id: string): string => universe.instruments.find((instrument) => instrument.id === id)?.playableFrom ?? "never";
+    // Nothing can be played before the end of 2009: the stocks need 250 bars of their own first.
+    expect(before.earliestStart >= "2009-09-01").toBe(true);
+    expect(playableFrom(before, "AAPL") >= "2009-12-01").toBe(true);
+
+    await createGameFrom(test, { kind: "preset", presetId: "early", stakeEur: 1_000 });
+
+    const historyFrom = addDays("2006-03-01", -405);
+    expect(market.calls).toEqual([
+      { provider: "yahoo", symbol: "AAPL", from: historyFrom, to: "2008-12-31" },
+      { provider: "yahoo", symbol: "MC.PA", from: historyFrom, to: "2008-12-31" },
+      { provider: "yahoo", symbol: "EURUSD=X", from: addDays(historyFrom, -7), to: "2008-12-31" },
+    ]);
+    // The history of both assets now runs from 2005 to 2010 in one piece: they can be played from
+    // the first weeks of 2006 on, and nothing became playable later than it was.
+    const after = (await test.rest("GET", "/api/universe")).body as UniverseResponse;
+    expect(playableFrom(after, "AAPL") < "2006-03-01").toBe(true);
+    expect(playableFrom(after, "MC.PA")).toBe(playableFrom(after, "AAPL"));
+    expect(after.earliestStart).toBe(playableFrom(after, "AAPL"));
+    for (const { id } of before.instruments) expect(playableFrom(after, id) <= playableFrom(before, id), id).toBe(true);
+    expect(after.instruments.map((instrument) => instrument.id)).toEqual(before.instruments.map((instrument) => instrument.id));
+    const between = (seriesId: string): number =>
+      Number(test.db.prepare("SELECT COUNT(*) AS n FROM bars_daily WHERE instrument_id = ? AND date BETWEEN '2006-04-01' AND '2008-12-31'").get(seriesId)?.n);
+    for (const seriesId of ["AAPL", "MC.PA", "EURUSD=X"]) expect(between(seriesId), seriesId).toBeGreaterThan(650);
+
+    // What lies in between is played without asking the providers for anything.
+    await test.rest("DELETE", `/api/sessions/${(await sessions(test))[0]?.sessionId}`);
+    market.calls.length = 0;
+    await createGameFrom(test, custom("2007-06-01", 6, ["AAPL", "MC.PA"]));
+    expect(market.calls).toEqual([]);
   });
 
   it("make a clean 503 when a provider fails half-way: what was fetched is kept, nothing is staked", async () => {

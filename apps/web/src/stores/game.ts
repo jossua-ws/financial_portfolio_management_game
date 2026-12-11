@@ -13,7 +13,7 @@ import { create } from "zustand";
 import type { Order, OrderRequest, OrderType, RejectReason, SessionEvent, Side } from "@portfolio-game/engine";
 import type { ProtocolError, ServerMessage, SessionView, WalletResponse } from "@portfolio-game/protocol";
 import type { ApiClient } from "../lib/api.ts";
-import { CANCEL_MESSAGES, fillSentence, orderKindLabel } from "../lib/labels.ts";
+import { CANCEL_MESSAGES, fillSentence, orderKindLabel, pauseReasonText } from "../lib/labels.ts";
 import { formatPrice } from "../lib/format.ts";
 import { applyTick, instrumentOf, withAccount } from "../lib/sessionView.ts";
 import { GameConnection, browserSocketFactory } from "../lib/socket.ts";
@@ -31,17 +31,38 @@ export const ANSWER_TIMEOUT_MS = 8000;
 /** How many times an unanswered command is sent again before giving up on it. */
 const MAX_RESENDS = 3;
 
+/**
+ * What the settings say about every game: the speed a game starts at, and whether the clock stops
+ * when an order that was waiting for its price executes. The game page hands them over as soon as
+ * it knows them; until then, the defaults of the server apply.
+ */
+export interface GamePreferences {
+  defaultSpeed: Speed;
+  pauseOnFill: boolean;
+}
+
+export const DEFAULT_GAME_PREFERENCES: GamePreferences = { defaultSpeed: 1, pauseOnFill: true };
+
 const SPEED_KEY = "portfolio-game.speed";
 
-/** The speed chosen last time, so that a reload does not put the clock back to ×1. */
-function storedSpeed(): Speed {
-  if (typeof window === "undefined") return 1;
+function isSpeed(value: unknown): value is Speed {
+  return value === 1 || value === 2 || value === 5;
+}
+
+/**
+ * The speed the player chose in this very game, so that a reload does not put its clock back to
+ * the default. A new game starts at the speed of the settings: the choice belongs to one game.
+ */
+function chosenSpeed(sessionId: string): Speed | null {
+  if (typeof window === "undefined") return null;
   try {
-    const stored = Number(window.localStorage.getItem(SPEED_KEY));
-    return stored === 2 || stored === 5 ? stored : 1;
+    const stored: unknown = JSON.parse(window.localStorage.getItem(SPEED_KEY) ?? "null");
+    if (typeof stored !== "object" || stored === null) return null;
+    const { sessionId: storedId, speed } = stored as { sessionId?: unknown; speed?: unknown };
+    return storedId === sessionId && isSpeed(speed) ? speed : null;
   } catch {
-    // Storage can be unavailable (private mode, tests): the default speed then.
-    return 1;
+    // Storage can be unavailable (private mode, tests), or hold something else: the default speed then.
+    return null;
   }
 }
 
@@ -51,6 +72,13 @@ export interface FeedItem {
   day: number;
   tone: "fill" | "notice";
   text: string;
+}
+
+/** Why the game paused itself: the orders that just executed, in a few words, and the asset of the first of them. */
+export interface PauseReason {
+  /** "ton stop-loss sur Apple s'est déclenché". */
+  text: string;
+  instrumentId: string;
 }
 
 export interface GameState {
@@ -66,6 +94,8 @@ export interface GameState {
   playing: boolean;
   /** The clock was paused by the game because a stop-loss or a limit order executed. Cleared when it runs again. */
   autoPaused: boolean;
+  /** What paused it, said under the clock; null whenever `autoPaused` is false. */
+  pauseReason: PauseReason | null;
   speed: Speed;
   /** An `advance` is waiting for its tick. */
   advancing: boolean;
@@ -79,6 +109,8 @@ export interface GameState {
   /** Side and type of the order ticket. Kept here so that "Vendre" and "Protéger" on a position can set them. */
   ticketSide: Side;
   ticketType: OrderType;
+  /** The player has typed something in the ticket that is not sent yet: nothing may change the asset on screen behind their back. */
+  ticketDirty: boolean;
   /** What just happened, most recent first. Lost on reload: the history of executions is the durable record. */
   feed: readonly FeedItem[];
   /** A problem with the last command that the player should know about. */
@@ -94,7 +126,8 @@ const INITIAL: GameState = {
   unknown: false,
   playing: false,
   autoPaused: false,
-  speed: storedSpeed(),
+  pauseReason: null,
+  speed: DEFAULT_GAME_PREFERENCES.defaultSpeed,
   advancing: false,
   finishing: false,
   placing: false,
@@ -103,6 +136,7 @@ const INITIAL: GameState = {
   reachedEnd: false,
   ticketSide: "buy",
   ticketType: "market",
+  ticketDirty: false,
   feed: [],
   problem: null,
 };
@@ -137,6 +171,9 @@ let clockTimer: ReturnType<typeof setTimeout> | null = null;
 let watchdog: ReturnType<typeof setTimeout> | null = null;
 let lastAdvanceAt = Number.NEGATIVE_INFINITY;
 let feedSeq = 0;
+let preferences: GamePreferences = DEFAULT_GAME_PREFERENCES;
+/** The player set the speed of the game on screen: the default of the settings no longer applies to it. */
+let speedChosen = false;
 /** The request to erase a game that is on its way, and whether the server's notice on the socket came first. */
 let discarding: { sessionId: string; noticed: boolean } | null = null;
 
@@ -173,8 +210,9 @@ export function openGame(sessionId: string, factory: SocketFactory = browserSock
   if (connection && connection.sessionId === sessionId && connectionFactory === factory) return;
   dispose();
 
-  const previous = useGame.getState();
-  useGame.setState({ ...INITIAL, sessionId, speed: previous.speed, link: "connecting" });
+  const chosen = chosenSpeed(sessionId);
+  speedChosen = chosen !== null;
+  useGame.setState({ ...INITIAL, sessionId, speed: chosen ?? preferences.defaultSpeed, link: "connecting" });
 
   connectionFactory = factory;
   connection = new GameConnection(sessionId, factory, { onLink: handleLink, onMessage: handleMessage });
@@ -191,6 +229,18 @@ export function releaseGame(): void {
     releaseTimer = null;
     dispose();
   }, 0);
+}
+
+/**
+ * Applies the settings. Safe to call at any time, and again when they change: the game on screen
+ * takes the default speed unless the player has already set one for it.
+ */
+export function setGamePreferences(next: GamePreferences): void {
+  preferences = next;
+  if (!speedChosen && useGame.getState().speed !== next.defaultSpeed) {
+    useGame.setState({ speed: next.defaultSpeed });
+    scheduleClock();
+  }
 }
 
 function dispose(): void {
@@ -269,7 +319,8 @@ function showView(view: SessionView): void {
     selectedId: selectedStillThere ? state.selectedId : (view.instruments[0]?.id ?? null),
     playing: view.status === "active" ? state.playing : false,
     // After a reload the feed is rebuilt from what the snapshot knows: the executions of the current day.
-    feed: state.feed.length > 0 ? state.feed : todaysFills(view),
+    // A demonstration has no such feed: the fills are the bot's, and its cards tell them.
+    feed: state.feed.length > 0 || view.kind === "demo" ? state.feed : todaysFills(view),
   });
 }
 
@@ -336,23 +387,39 @@ function handleTick(tick: Extract<ServerMessage, { t: "tick" }>): void {
     resync();
     return;
   }
-  const feed = pushFeed(state.feed, describeEvents(tick.events, state.view, next));
+  // In a demonstration the events are the bot's: its cards tell them, not sentences addressed to the player.
+  const demo = next.kind === "demo";
+  const feed = demo ? state.feed : pushFeed(state.feed, describeEvents(tick.events, state.view, next));
   // An order that was waiting for its price has just executed (a stop-loss, a limit): the clock
-  // stops so that the player reads what happened instead of watching it scroll by at ×5.
-  const conditional = tick.newFills.some((fill) => fill.trigger !== "market");
-  const autoPaused = state.playing && conditional && next.status === "active";
+  // stops so that the player reads what happened instead of watching it scroll by at ×5. The
+  // settings can turn this off. In a demonstration the server says when to stop: on a decision
+  // of the bot worth reading.
+  const waited = !demo && preferences.pauseOnFill ? tick.newFills.filter((fill) => fill.trigger !== "market") : [];
+  const autoPaused = state.playing && waited.length > 0 && next.status === "active";
+  const stopped = autoPaused || (tick.pause && next.status === "active");
+  // The pause says which order executed, and the chart shows the asset it happened on: "lis ce qui
+  // s'est passé" must not leave the player looking at another asset. Unless an order is being typed:
+  // the ticket belongs to the asset on screen, and changing it would throw the draft away.
+  const paused = autoPaused ? waited[0] : undefined;
+  const pauseReason: PauseReason | null = paused
+    ? { text: pauseReasonText(waited, (instrumentId) => instrumentOf(next, instrumentId)?.name ?? instrumentId), instrumentId: paused.instrumentId }
+    : null;
+  const selectedId = paused && !state.ticketDirty ? paused.instrumentId : state.selectedId;
   // A game ends either because the player asked (`finish`) or because the last day was reached.
   const justEnded = state.view.status === "active" && next.status === "finished";
   const askedToFinish = pending.get(tick.cmdId)?.command.t === "finish";
   useGame.setState({
     view: next,
     feed,
-    playing: next.status === "active" && !autoPaused ? state.playing : false,
+    selectedId,
+    playing: next.status === "active" && !stopped ? state.playing : false,
     autoPaused: autoPaused ? true : state.autoPaused,
+    pauseReason: pauseReason ?? state.pauseReason,
     reachedEnd: justEnded && !askedToFinish ? true : state.reachedEnd,
-    // The position the ticket was about to sell has just been sold (a stop-loss, an objective):
-    // the ticket goes back to buying rather than offer to sell nothing.
-    ...(state.ticketSide === "sell" && !next.account.positions.some((position) => position.instrumentId === state.selectedId)
+    // The position the ticket was about to sell has just been sold (a stop-loss, an objective), or
+    // the asset on screen is now one the player does not hold: the ticket goes back to buying
+    // rather than offer to sell nothing.
+    ...(state.ticketSide === "sell" && !next.account.positions.some((position) => position.instrumentId === selectedId)
       ? { ticketSide: "buy" as const, ticketType: "market" as const }
       : {}),
   });
@@ -505,7 +572,7 @@ function sendAdvance(): boolean {
 }
 
 export function play(): void {
-  useGame.setState({ playing: true, autoPaused: false, problem: null });
+  useGame.setState({ playing: true, autoPaused: false, pauseReason: null, problem: null });
   scheduleClock();
 }
 
@@ -522,14 +589,16 @@ export function togglePlay(): void {
 /** Pauses, then advances by exactly one day. */
 export function stepOneDay(): void {
   pause();
-  useGame.setState({ autoPaused: false, problem: null });
+  useGame.setState({ autoPaused: false, pauseReason: null, problem: null });
   sendAdvance();
 }
 
 export function setSpeed(speed: Speed): void {
+  speedChosen = true;
   useGame.setState({ speed });
   try {
-    if (typeof window !== "undefined") window.localStorage.setItem(SPEED_KEY, String(speed));
+    const { sessionId } = useGame.getState();
+    if (typeof window !== "undefined" && sessionId !== null) window.localStorage.setItem(SPEED_KEY, JSON.stringify({ sessionId, speed }));
   } catch {
     // Not remembered: the speed still applies to this game.
   }
@@ -571,6 +640,31 @@ export function cancelOrder(orderId: string): Promise<CommandOutcome> {
   return Promise.resolve(OFFLINE);
 }
 
+export interface ReplaceOutcome {
+  /** What became of the new order. */
+  placed: CommandOutcome;
+  /** Ids of the orders it was to replace that are still pending: nothing is cancelled unless the new order is known to be in place. */
+  kept: string[];
+}
+
+/**
+ * Places a stop-loss (or an objective) that takes the place of others. The new order goes first and
+ * the old ones are cancelled only once it is placed, so the position is never left without its
+ * protection: if anything fails on the way, the old orders stay.
+ */
+export async function placeReplacing(order: OrderRequest, replacedIds: readonly string[]): Promise<ReplaceOutcome> {
+  const placed = await placeOrder(order);
+  // After a reconnection the server only confirms that the command was applied, not that the order
+  // was accepted: the old protection is kept, and the player is told to look.
+  if (!placed.ok || placed.replayed) return { placed, kept: [...replacedIds] };
+  const kept: string[] = [];
+  for (const orderId of replacedIds) {
+    const cancelled = await cancelOrder(orderId);
+    if (!cancelled.ok) kept.push(orderId);
+  }
+  return { placed, kept };
+}
+
 /** Ends the game now. The answer is a tick whose status is "finished". */
 export function finishGame(): Promise<CommandOutcome> {
   if (useGame.getState().finishing) return Promise.resolve(FAILED);
@@ -605,7 +699,8 @@ export async function discardGame(api: Pick<ApiClient, "discardSession">, sessio
     const { refundedEur, wallet } = await api.discardSession(sessionId);
     if (useGame.getState().sessionId === sessionId) {
       dispose();
-      useGame.setState({ ...INITIAL, speed: useGame.getState().speed });
+      speedChosen = false;
+      useGame.setState({ ...INITIAL, speed: preferences.defaultSpeed });
     }
     return { ok: true, refundedEur, wallet };
   } catch (error) {
@@ -635,6 +730,11 @@ export function setTicketSide(side: Side): void {
 
 export function setTicketType(type: OrderType): void {
   useGame.setState({ ticketType: type });
+}
+
+/** The ticket says whether it holds something typed and not sent (see `GameState.ticketDirty`). */
+export function setTicketDirty(dirty: boolean): void {
+  if (useGame.getState().ticketDirty !== dirty) useGame.setState({ ticketDirty: dirty });
 }
 
 /** "Vendre" on a position: shows that asset and turns the ticket to a sale at the market price. */
@@ -678,5 +778,7 @@ export function resetGameForTests(): void {
   releaseTimer = null;
   dispose();
   lastAdvanceAt = Number.NEGATIVE_INFINITY;
+  preferences = DEFAULT_GAME_PREFERENCES;
+  speedChosen = false;
   useGame.setState(INITIAL);
 }

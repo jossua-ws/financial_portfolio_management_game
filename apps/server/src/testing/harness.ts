@@ -24,7 +24,12 @@ import type { DailyBar, MarketDataProvider, ProviderId } from "../data/provider.
 import { findInstrument, toEngineInstrument, UNIVERSE } from "../data/universe.ts";
 import type { Db } from "../db/db.ts";
 import { openDb } from "../db/db.ts";
+import { defaultSecretsPath } from "../paths.ts";
+import type { DemoPeriod } from "../sessions/demos.ts";
+import type { SetTimer } from "../sessions/manager.ts";
 import type { ScenarioPreset } from "../sessions/presets.ts";
+import { createFileSecretStore } from "../settings/secretStore.ts";
+import type { SettingsEnv } from "../settings/service.ts";
 
 /* ------------------------------------------------------------------------------------- synthetic scenarios */
 
@@ -137,6 +142,55 @@ export const TEST_PRESETS: readonly ScenarioPreset[] = [
   },
 ];
 
+/** The demonstrations of the tests: the same three assets over two different quarters. */
+export const TEST_DEMOS: readonly DemoPeriod[] = [
+  {
+    id: "vagues",
+    title: "Démonstration de test",
+    description: "Trois actifs sur trois mois.",
+    instrumentIds: ["AAPL", "MC.PA", "BTCUSDT"],
+    start: "2021-03-01",
+    end: "2021-05-28",
+  },
+  {
+    id: "ete",
+    title: "Autre démonstration de test",
+    description: "Les mêmes actifs, un autre trimestre.",
+    instrumentIds: ["AAPL", "MC.PA", "BTCUSDT"],
+    start: "2021-06-01",
+    end: "2021-08-31",
+  },
+];
+
+/**
+ * Prices that move in long waves around a rising line, with a shorter ripple on top: trends that
+ * last, turn, and shake a position out on the way. Every price of every day is a different number.
+ */
+export function wavyBars(instrumentId: string, dates: readonly string[]): DatedBar[] {
+  let seed = 11;
+  for (const char of instrumentId) seed = Math.imul(seed, 31) + char.charCodeAt(0);
+  const random = seeded(seed);
+  const base = 40 + 160 * random();
+  const phase = random() * 40;
+  let previousClose = base;
+  return dates.map((date, index) => {
+    const wave = 1 + 0.16 * Math.sin((index + phase) / 9) + 0.04 * Math.sin((index + phase) / 2.3);
+    const level = base * Math.exp(0.0012 * index) * wave;
+    const c = level * (1 + (random() - 0.5) * 0.014);
+    const o = previousClose * (1 + (random() - 0.5) * 0.012);
+    const h = Math.max(o, c) * (1 + random() * 0.012);
+    const l = Math.min(o, c) * (1 - random() * 0.012);
+    previousClose = c;
+    return { date, o, h, l, c };
+  });
+}
+
+/**
+ * A made-up market in which the three bots have something to do: enough history for their slowest
+ * average (60 bars before the first day), on prices that trend and turn.
+ */
+export const BOT_MARKET: SyntheticOptions = { warmupBars: 60, bars: wavyBars };
+
 /* -------------------------------------------------------------------------------------- what can be played */
 
 /** The first date each kind of asset can be played from, as told to the app next to the made-up loader. */
@@ -221,6 +275,8 @@ export interface ProviderCall {
 }
 
 export interface MarketOptions {
+  /** First day already in the cache when the app starts; what comes before is fetched on demand. Defaults to the first day of every history. */
+  cachedFrom?: string;
   /** Last day already in the cache when the app starts; what comes after is fetched on demand. Defaults to MARKET_LAST_DAY. */
   cachedUntil?: string;
   /** Histories by series id. Defaults to `madeUpHistories()`. A series without one has nothing to serve. */
@@ -234,6 +290,86 @@ export interface TestMarket {
   calls: ProviderCall[];
   /** Makes every call to a provider fail with this error, like a machine that is offline; undefined ends it. */
   failWith(error: Error | undefined): void;
+}
+
+/* ------------------------------------------------------------------------------------- a made-up AI provider */
+
+/** One request sent to an AI provider through the injected `fetch`, as the provider would see it. */
+export interface AiRequest {
+  url: string;
+  method: string;
+  /** Header names in lower case. */
+  headers: Record<string, string>;
+  /** The JSON body, parsed; undefined when the request has none. */
+  body: unknown;
+  /** What the request asked to be done with a redirect. */
+  redirect: string | undefined;
+  /** What can abort the request: its deadline, and the caller's own signal. */
+  signal: AbortSignal | undefined;
+}
+
+/** Plays the provider: answers a request, or throws what `fetch` would throw (a network failure, a timeout). */
+export type AiResponder = (request: AiRequest) => Response | Promise<Response>;
+
+export function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+/** What `fetch` throws when its deadline passes. */
+export function timeoutError(): Error {
+  return new DOMException("The operation was aborted due to timeout", "TimeoutError");
+}
+
+/** What `fetch` throws when the server cannot be reached, or answers a redirect it was told not to follow. */
+export function networkError(): Error {
+  return new TypeError("fetch failed");
+}
+
+/**
+ * The answer of a provider to a request for an analysis, in its own format (a message of the Claude
+ * API, or a chat completion), whose text is `answer`: a value written as JSON, or a text sent as is.
+ */
+export function analysisResponse(request: AiRequest, answer: unknown, model?: string): Response {
+  const text = typeof answer === "string" ? answer : JSON.stringify(answer);
+  if (request.url.startsWith("https://api.anthropic.com/")) {
+    return jsonResponse({
+      id: "msg_01",
+      type: "message",
+      role: "assistant",
+      model: model ?? "claude-opus-5-5",
+      content: [
+        { type: "thinking", thinking: "", signature: "sig" },
+        { type: "text", text },
+      ],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      stop_details: null,
+      usage: { input_tokens: 2_000, output_tokens: 600 },
+    });
+  }
+  return jsonResponse({ model: model ?? "llama3.3", choices: [{ finish_reason: "stop", message: { role: "assistant", content: text } }] });
+}
+
+/** A `fetch` that never touches the network: it records each request and lets `respond` answer it. */
+export function fakeFetch(respond: AiResponder): { fetch: typeof fetch; requests: AiRequest[] } {
+  const requests: AiRequest[] = [];
+  const fake: typeof fetch = async (input, init) => {
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, name) => {
+      headers[name] = value;
+    });
+    const request: AiRequest = {
+      url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      method: (init?.method ?? "GET").toUpperCase(),
+      headers,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      redirect: init?.redirect,
+      signal: init?.signal ?? undefined,
+    };
+    requests.push(request);
+    return respond(request);
+  };
+  return { fetch: fake, requests };
 }
 
 /* --------------------------------------------------------------------------------------------- test client */
@@ -283,14 +419,26 @@ export interface TestApp {
   /**
    * The scenario loader: what it was asked and what it returned. `failWith` makes the made-up loader
    * fail, for good or for its next `times` calls; with `market`, the loader is the real one and it is
-   * the providers that are made to fail.
+   * the providers that are made to fail. `hold` makes every load wait, like a provider that is slow
+   * to answer, until the function it returns is called.
    */
-  loader: { requests: ScenarioRequest[]; scenarios: Scenario[]; failWith(error: Error | undefined, times?: number): void };
+  loader: { requests: ScenarioRequest[]; scenarios: Scenario[]; failWith(error: Error | undefined, times?: number): void; hold(): () => void };
+  /**
+   * The deadlines the app is counting (the load of a scenario), in milliseconds. No real time
+   * passes in a test: `expire` makes them all pass at once.
+   */
+  deadlines: { pending(): number[]; expire(): void };
   /** Present when the app was started with `market`: the bar cache and the providers behind the real loader. */
   market?: TestMarket;
   /** Every REST body and WebSocket frame sent by the server through this helper, in order. */
   outbound: Outbound[];
-  rest(method: "GET" | "POST" | "PUT" | "DELETE" | "OPTIONS", url: string, options?: RestOptions): Promise<RestResponse>;
+  /** The file the API keys of the AI providers are kept in: beside the database, unless `secretsPath` named another. */
+  secretsPath: string;
+  /** Every request the app sent to an AI provider, in order. Nothing ever reaches the network. */
+  aiRequests: AiRequest[];
+  /** Every line the app logged, at any level, when it was started with `captureLogs`. */
+  logs: string[];
+  rest(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS", url: string, options?: RestOptions): Promise<RestResponse>;
   /** Opens a WebSocket on /ws (the app starts listening on a free local port the first time). */
   connect(headers?: Record<string, string>): Promise<TestSocket>;
   /** Closes the sockets, the app and the database. The database file is kept for `startApp({ dbPath })`. */
@@ -301,6 +449,8 @@ export interface StartOptions {
   /** Reuse a database file (a restart). Defaults to a fresh file in a temporary folder. */
   dbPath?: string;
   presets?: readonly ScenarioPreset[];
+  /** Defaults to TEST_DEMOS. */
+  demos?: readonly DemoPeriod[];
   scenario?: SyntheticOptions;
   /** Start of the injected clock. Defaults to 2026-12-08 at noon UTC, or to MARKET_NOW with `market`. */
   now?: string;
@@ -312,6 +462,19 @@ export interface StartOptions {
   random?: () => number;
   /** Runs the real loader over a bar cache fed by made-up providers, instead of the made-up loader. */
   market?: MarketOptions | true;
+  /** The file of the API keys. Defaults to secrets.json beside the database, as in production. */
+  secretsPath?: string;
+  /** The environment variables the app sees. Defaults to none. */
+  env?: SettingsEnv;
+  /** Plays the AI providers. Defaults to a provider that cannot be reached. */
+  ai?: AiResponder;
+  /** Keeps every line the app logs, at the most verbose level, in `logs`. */
+  captureLogs?: boolean;
+  /**
+   * Called with every line the app logs, at the most verbose level, before the line is kept. It may
+   * throw, like a log that can no longer be written. Implies `captureLogs`.
+   */
+  onLog?: (line: string) => void;
 }
 
 const tempDirs: string[] = [];
@@ -343,6 +506,7 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
 
   let failure: Error | undefined;
   let failuresLeft = 0;
+  let held: Promise<void> | undefined;
   const requests: ScenarioRequest[] = [];
   const scenarios: Scenario[] = [];
   const loader = {
@@ -352,26 +516,79 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
       failure = error;
       failuresLeft = times;
     },
+    hold(): () => void {
+      let release: () => void = () => undefined;
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        held = undefined;
+        release();
+      };
+    },
+  };
+
+  const timers: Array<{ ms: number; fire: () => void }> = [];
+  const setTimer: SetTimer = (callback, ms) => {
+    const timer = { ms, fire: callback };
+    timers.push(timer);
+    return () => {
+      const index = timers.indexOf(timer);
+      if (index >= 0) timers.splice(index, 1);
+    };
+  };
+  const deadlines = {
+    pending: () => timers.map((timer) => timer.ms),
+    expire() {
+      for (const timer of timers.splice(0)) timer.fire();
+    },
   };
 
   const market = options.market ? await openMarket(db, () => nowMs, options.market === true ? {} : options.market) : undefined;
+
+  const secretsPath = options.secretsPath ?? defaultSecretsPath(dbPath);
+  const provider = fakeFetch(
+    options.ai ??
+      (() => {
+        throw networkError();
+      }),
+  );
+  const logs: string[] = [];
 
   const app = await buildApp({
     db,
     now: clock.now,
     presets: options.presets ?? TEST_PRESETS,
+    demos: options.demos ?? TEST_DEMOS,
+    setTimer,
     allowedOrigins: options.allowedOrigins,
+    secrets: createFileSecretStore(secretsPath),
+    env: options.env,
+    fetch: provider.fetch,
+    logger:
+      options.captureLogs || options.onLog
+        ? {
+            level: "trace",
+            stream: {
+              write(line) {
+                options.onLog?.(line);
+                logs.push(line);
+              },
+            },
+          }
+        : false,
     // With a market, what can be played is read from its cache, as in production.
     availability: market ? undefined : () => options.availability ?? testAvailability(),
     random: options.random ?? (() => 0),
     async loadScenario(request) {
       requests.push(request);
       let scenario: Scenario;
+      // Like the real loader, the answer comes later: other requests get to run in between.
+      await Promise.resolve();
+      if (held) await held;
       if (market) {
         scenario = await loadScenario(market.cache, request);
       } else {
-        // Like the real loader, the answer comes later: other requests get to run in between.
-        await Promise.resolve();
         if (failure && failuresLeft > 0) {
           failuresLeft -= 1;
           throw failure;
@@ -406,8 +623,12 @@ export async function startApp(options: StartOptions = {}): Promise<TestApp> {
     dbPath,
     clock,
     loader,
+    deadlines,
     market,
     outbound,
+    secretsPath,
+    aiRequests: provider.requests,
+    logs,
     connect,
     async rest(method, url, { body, headers = {} } = {}) {
       const payload = body === undefined || typeof body === "string" ? body : JSON.stringify(body);
@@ -450,8 +671,8 @@ async function openMarket(db: Db, now: () => number, options: MarketOptions): Pr
   });
   const cache = createBarCache({ db, providers: { yahoo: provider("yahoo"), binance: provider("binance") }, now });
 
-  // What `npm run data:prefetch` does, up to the day the test wants the cache to stop at.
-  for (const id of Object.keys(histories)) await cache.getDailyBars(id, "1999-01-01", options.cachedUntil ?? MARKET_LAST_DAY);
+  // What `npm run data:prefetch` does, between the days the test wants the cache to begin and to stop at.
+  for (const id of Object.keys(histories)) await cache.getDailyBars(id, options.cachedFrom ?? "1999-01-01", options.cachedUntil ?? MARKET_LAST_DAY);
   calls.length = 0;
 
   return {

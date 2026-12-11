@@ -2,17 +2,35 @@
  * REST client. Paths and shapes are those of the game server (see packages/protocol).
  */
 import type {
+  AiKeyBody,
+  AiProvider,
+  AiTestBody,
+  AiTestResponse,
   ApiErrorCode,
   CreateSessionBody,
   CreateSessionResponse,
+  DebriefResponse,
+  DemosResponse,
   DiscardSessionResponse,
   PresetsResponse,
+  RESET_CONFIRMATION,
+  ResetBody,
+  ResetResponse,
   SessionResultResponse,
+  SessionSummary,
   SessionsResponse,
+  SettingsPatchBody,
+  SettingsResponse,
   TopUpBody,
   UniverseResponse,
   WalletResponse,
 } from "@portfolio-game/protocol";
+
+/**
+ * The word the server asks for before it erases everything. Typed against the protocol's own
+ * constant (imported as a type, so the schemas stay out of the bundle).
+ */
+export const RESET_WORD: typeof RESET_CONFIRMATION = "EFFACER";
 
 export const API_PATHS = {
   presets: "/api/presets",
@@ -22,6 +40,13 @@ export const API_PATHS = {
   sessions: "/api/sessions",
   session: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}`,
   result: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}/result`,
+  debrief: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}/debrief`,
+  debriefAi: (sessionId: string): string => `/api/sessions/${encodeURIComponent(sessionId)}/debrief/ai`,
+  demos: "/api/demos",
+  settings: "/api/settings",
+  aiKey: (provider: AiProvider): string => `/api/settings/ai/${encodeURIComponent(provider)}/key`,
+  aiTest: "/api/settings/ai/test",
+  reset: "/api/settings/reset",
 } as const;
 
 export interface ApiClient {
@@ -31,10 +56,35 @@ export interface ApiClient {
   getWallet(): Promise<WalletResponse>;
   topUp(body: TopUpBody): Promise<WalletResponse>;
   getSessions(): Promise<SessionsResponse>;
+  /** One game, or one demonstration (which `getSessions` never lists). */
+  getSession(sessionId: string): Promise<SessionSummary>;
   createSession(body: CreateSessionBody): Promise<CreateSessionResponse>;
-  /** Stops an active game and erases it: the stake comes back in full and the game leaves the history. */
+  /**
+   * Stops an active game and erases it: the stake comes back in full and the game leaves the history.
+   * A demonstration can be erased at any time; nothing was staked, so nothing comes back.
+   */
   discardSession(sessionId: string): Promise<DiscardSessionResponse>;
   getResult(sessionId: string): Promise<SessionResultResponse>;
+  /** The analysis of a finished game: written by rules, or by the AI once it has answered. */
+  getDebrief(sessionId: string): Promise<DebriefResponse>;
+  /**
+   * Asks for the AI-written analysis of a finished game, or asks again after a failure. The answer
+   * is the debrief as it then stands, usually "pending": read `getDebrief` again until it is not.
+   * Asking for an analysis that is already written does not write it again.
+   */
+  requestAiDebrief(sessionId: string): Promise<DebriefResponse>;
+  /** The periods of the commented demonstration. */
+  getDemos(): Promise<DemosResponse>;
+  getSettings(): Promise<SettingsResponse>;
+  /** Changes the fields present and answers with the settings as they then are. */
+  patchSettings(body: SettingsPatchBody): Promise<SettingsResponse>;
+  /** Stores the key of a provider. The key only ever goes in: no answer carries it. */
+  setAiKey(provider: AiProvider, key: string): Promise<SettingsResponse>;
+  deleteAiKey(provider: AiProvider): Promise<SettingsResponse>;
+  /** Asks the provider for its models with the stored configuration. A refusal of the provider is an answer, not an error. */
+  testAi(provider: AiProvider): Promise<AiTestResponse>;
+  /** Erases every game and the wallet; prices and settings are kept. */
+  resetAll(): Promise<ResetResponse>;
 }
 
 export type ApiFailureKind =
@@ -104,12 +154,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function post<T>(path: string, payload: unknown): Promise<T> {
+function send<T>(method: "POST" | "PUT" | "PATCH", path: string, payload: unknown): Promise<T> {
   return request<T>(path, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+function post<T>(path: string, payload: unknown): Promise<T> {
+  return send<T>("POST", path, payload);
 }
 
 export const httpApi: ApiClient = {
@@ -118,9 +172,20 @@ export const httpApi: ApiClient = {
   getWallet: () => request(API_PATHS.wallet),
   topUp: (body) => post(API_PATHS.topUp, body),
   getSessions: () => request(API_PATHS.sessions),
+  getSession: (sessionId) => request(API_PATHS.session(sessionId)),
   createSession: (body) => post(API_PATHS.sessions, body),
   discardSession: (sessionId) => request(API_PATHS.session(sessionId), { method: "DELETE" }),
   getResult: (sessionId) => request(API_PATHS.result(sessionId)),
+  getDebrief: (sessionId) => request(API_PATHS.debrief(sessionId)),
+  // The server expects a JSON body, even though it has nothing to say.
+  requestAiDebrief: (sessionId) => post(API_PATHS.debriefAi(sessionId), {}),
+  getDemos: () => request(API_PATHS.demos),
+  getSettings: () => request(API_PATHS.settings),
+  patchSettings: (body) => send("PATCH", API_PATHS.settings, body),
+  setAiKey: (provider, key) => send("PUT", API_PATHS.aiKey(provider), { key } satisfies AiKeyBody),
+  deleteAiKey: (provider) => request(API_PATHS.aiKey(provider), { method: "DELETE" }),
+  testAi: (provider) => post(API_PATHS.aiTest, { provider } satisfies AiTestBody),
+  resetAll: () => post(API_PATHS.reset, { confirm: RESET_WORD } satisfies ResetBody),
 };
 
 /* ------------------------------------------------------------------------------ messages for the player */

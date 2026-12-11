@@ -31,6 +31,21 @@ export function directionOf(value: number, digits = 2): -1 | 0 | 1 {
   return shown > 0 ? 1 : shown < 0 ? -1 : 0;
 }
 
+/**
+ * How many decimals two different numbers need to be seen to differ, starting from `digits`.
+ * A figure shown beside the level it is compared with must not contradict the comparison: "le RSI
+ * (79,6) reste sous 80", never "(80) reste sous 80". Two numbers that are the same (to a rounding
+ * error), or that no reasonable number of decimals tells apart, keep `digits`.
+ */
+export function digitsApart(a: number, b: number, digits: number, extra = 4): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return digits;
+  if (Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b))) return digits;
+  for (let candidate = digits; candidate <= digits + extra; candidate++) {
+    if (rounded(a, candidate) !== rounded(b, candidate)) return candidate;
+  }
+  return digits;
+}
+
 interface NumberOptions {
   digits?: number;
   /** Writes "+" in front of a positive value. A negative value always carries its minus sign. */

@@ -6,6 +6,7 @@ import type {
   CUSTOM_GAME_MAX_INSTRUMENTS,
   CUSTOM_GAME_MONTHS,
   CreateSessionBody,
+  Opponent,
   QUICK_GAME_MONTHS,
   UniverseInstrumentView,
   UniverseResponse,
@@ -85,8 +86,12 @@ export function periodEnd(start: string, months: number): string {
 /** The latest start date whose period still ends on or before `latestEnd`. */
 export function latestStart(latestEnd: string, months: number): string {
   let start = addMonths(addDays(latestEnd, 1), -months);
-  // Month lengths differ: step back until the period really fits.
+  // Month lengths differ: step back until the period really fits...
   while (periodEnd(start, months) > latestEnd) start = addDays(start, -1);
+  // ...then forward while it still does. Going back from the end of a short month lands too early:
+  // a month before 29 February is 29 January, yet a game that starts on the 30th or the 31st also
+  // ends on 28 February.
+  while (start < latestEnd && periodEnd(addDays(start, 1), months) <= latestEnd) start = addDays(start, 1);
   return start;
 }
 
@@ -110,6 +115,8 @@ export interface CustomGameForm {
   months: GameMonths;
   instrumentIds: readonly string[];
   stake: string;
+  /** Who plays the same period beside the player: nobody, or one of the bots. */
+  opponent: Opponent;
 }
 
 export interface CustomGameCheck {
@@ -153,7 +160,9 @@ export function checkCustomGame(form: CustomGameForm, universe: UniverseResponse
 
   const valid = errors.start === undefined && errors.instruments === undefined && stake.ok;
   return {
-    body: valid ? { kind: "custom", start: form.start, months: form.months, instrumentIds: chosen.map((instrument) => instrument.id), stakeEur: stake.stakeEur } : null,
+    body: valid
+      ? { kind: "custom", start: form.start, months: form.months, instrumentIds: chosen.map((instrument) => instrument.id), stakeEur: stake.stakeEur, opponent: form.opponent }
+      : null,
     errors,
     minStart,
     maxStart,

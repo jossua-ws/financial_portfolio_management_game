@@ -10,24 +10,38 @@
 import { fastifyWebsocket } from "@fastify/websocket";
 import { fastify } from "fastify";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { createAiService } from "./ai/service.ts";
 import type { AvailabilityReader } from "./data/availability.ts";
 import { createAvailabilityReader } from "./data/availability.ts";
 import type { Db } from "./db/db.ts";
 import { createCommandRepo } from "./db/repos/commandRepo.ts";
+import { createDebriefRepo } from "./db/repos/debriefRepo.ts";
+import { createDemoRepo } from "./db/repos/demoRepo.ts";
 import { createResultRepo } from "./db/repos/resultRepo.ts";
 import { createSessionRepo } from "./db/repos/sessionRepo.ts";
+import { createSettingsRepo } from "./db/repos/settingsRepo.ts";
 import { createWalletRepo } from "./db/repos/walletRepo.ts";
+import { createDebriefService } from "./debrief/service.ts";
 import { ApiFailure, apiError, FAILURES } from "./http/errors.ts";
+import { registerDebriefRoutes } from "./routes/debrief.ts";
+import { registerDemoRoutes } from "./routes/demos.ts";
 import { registerHealthRoutes } from "./routes/health.ts";
 import { registerPresetRoutes } from "./routes/presets.ts";
 import { registerSessionRoutes } from "./routes/sessions.ts";
+import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerUniverseRoutes } from "./routes/universe.ts";
 import { registerWalletRoutes } from "./routes/wallet.ts";
 import { DEFAULT_ALLOWED_ORIGINS, isAllowedOrigin, isJsonContentType, isLocalHost, isLoopbackHttpOrigin } from "./security/origin.ts";
-import type { ScenarioLoader } from "./sessions/manager.ts";
+import type { DemoPeriod } from "./sessions/demos.ts";
+import { DEMOS } from "./sessions/demos.ts";
+import type { ScenarioLoader, SetTimer } from "./sessions/manager.ts";
 import { createSessionManager } from "./sessions/manager.ts";
 import type { ScenarioPreset } from "./sessions/presets.ts";
 import { PRESETS } from "./sessions/presets.ts";
+import type { SecretStore } from "./settings/secretStore.ts";
+import { createMemorySecretStore } from "./settings/secretStore.ts";
+import type { SettingsEnv } from "./settings/service.ts";
+import { createSettingsService } from "./settings/service.ts";
 import { createWalletService } from "./wallet/service.ts";
 import { MAX_WS_PAYLOAD_BYTES, registerGateway } from "./ws/gateway.ts";
 
@@ -50,6 +64,13 @@ export interface AppDeps {
   now: () => Date;
   /** Defaults to the sandbox presets of milestone 1. */
   presets?: readonly ScenarioPreset[];
+  /** The periods of the commented demonstration. Defaults to the two that ship with the game. */
+  demos?: readonly DemoPeriod[];
+  /**
+   * How the deadline of a scenario load is counted (see `SCENARIO_LOAD_DEADLINE_MS`). Defaults to a
+   * timer of the process; tests give one they fire themselves.
+   */
+  setTimer?: SetTimer;
   /**
    * What custom and quick games can be built from. Defaults to what the bar cache of `db` holds,
    * read with the same clock. It must describe the history `loadScenario` reads from.
@@ -62,8 +83,17 @@ export interface AppDeps {
    * Defaults to the Vite development server. Every entry must be an http:// origin of this machine.
    */
   allowedOrigins?: readonly string[];
-  /** Request logging on stdout. Off by default (tests). */
-  logger?: boolean;
+  /** Request logging on stdout, or to the given stream at the given level. Off by default (tests). */
+  logger?: boolean | { level: string; stream: { write(line: string): void } };
+  /**
+   * Where the API keys of the AI providers are kept, outside the database. Defaults to a store in
+   * memory, forgotten when the process ends: the entry point gives the file.
+   */
+  secrets?: SecretStore;
+  /** The environment variables the app may read. Defaults to none: `process.env` is never read from here. */
+  env?: SettingsEnv;
+  /** How the AI providers are reached. Defaults to the global `fetch`. */
+  fetch?: typeof fetch;
 }
 
 function statusOf(error: unknown): number | undefined {
@@ -131,26 +161,54 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const ledger = createWalletRepo(db);
   const sessions = createSessionRepo(db);
   const wallet = createWalletService({ db, ledger, sessions, now });
+  const demos = deps.demos ?? DEMOS;
   const manager = createSessionManager({
     db,
     sessions,
     commands: createCommandRepo(db),
     results: createResultRepo(db),
     ledger,
+    demoRepo: createDemoRepo(db),
     loadScenario,
     now,
     presets,
+    demos,
     availability,
     random: deps.random ?? Math.random,
+    setTimer: deps.setTimer,
+    onError: (error, context) => app.log.error(error, context),
   });
+
+  const settings = createSettingsService({
+    db,
+    repo: createSettingsRepo(db),
+    secrets: deps.secrets ?? createMemorySecretStore(),
+    env: deps.env ?? {},
+    now,
+  });
+  const ai = createAiService({ settings, fetch: deps.fetch ?? globalThis.fetch });
+  const debrief = createDebriefService({
+    repo: createDebriefRepo(db),
+    manager,
+    ai,
+    settings,
+    now,
+    // A code and nothing else: what a provider answered never reaches the log.
+    log: ({ error, ...event }, message) => (error === undefined ? app.log.info(event, message) : app.log.error({ ...event, err: error }, message)),
+  });
+  // Closing the app gives up the analyses being written; the database is closed after it, by the caller.
+  app.addHook("onClose", async () => debrief.close());
 
   wallet.ensureWelcome();
 
   registerHealthRoutes(app);
   registerUniverseRoutes(app, availability);
   registerPresetRoutes(app, presets);
+  registerDemoRoutes(app, demos);
   registerWalletRoutes(app, wallet);
   registerSessionRoutes(app, manager, wallet);
+  registerDebriefRoutes(app, debrief);
+  registerSettingsRoutes(app, { settings, ai, manager, wallet });
   registerGateway(app, manager);
 
   return app;

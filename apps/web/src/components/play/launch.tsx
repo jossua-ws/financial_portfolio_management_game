@@ -3,14 +3,16 @@
  * prepares the prices, the refusal shown next to the form, and the stake field.
  */
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { TriangleAlert } from "lucide-react";
-import type { CreateSessionBody } from "@portfolio-game/protocol";
+import type { CreateSessionBody, Opponent } from "@portfolio-game/protocol";
 import { failureSentence, hasCode } from "../../lib/api.ts";
-import { useEnv, usePaths, useWallet } from "../../lib/env.tsx";
+import { AGAINST_PARAM, againstProfile, useEnv, useGameSettings, usePaths, useWallet } from "../../lib/env.tsx";
 import { formatEur, formatEurWhole, toMoneyInputText } from "../../lib/format.ts";
+import { OPPONENT_DESCRIPTIONS, OPPONENT_ORDER, opponentLabel } from "../../lib/labels.ts";
 import { MIN_STAKE_EUR } from "../../lib/newGame.ts";
-import { Button, Field, ICON } from "../ui.tsx";
+import { Button, ChoiceList, Field, ICON } from "../ui.tsx";
+import type { ChoiceOption } from "../ui.tsx";
 
 const SUGGESTED_STAKES_EUR = [1_000, 5_000, 10_000];
 
@@ -60,6 +62,41 @@ export function LaunchFailure({ text }: { text: string | null }) {
       <TriangleAlert {...ICON} className="mt-0.5 flex-none text-down" />
       <span>{text}</span>
     </p>
+  );
+}
+
+/* --------------------------------------------------------------------------------------- opponent */
+
+const OPPONENT_OPTIONS: ReadonlyArray<ChoiceOption<Opponent>> = OPPONENT_ORDER.map((value) => ({
+  value,
+  label: opponentLabel(value),
+  description: OPPONENT_DESCRIPTIONS[value],
+}));
+
+/** What a bot is and what the player will see of it: said once, wherever the opponent is chosen. */
+export const OPPONENT_HELP =
+  "Un bot est un programme qui suit des règles. Il joue la même période que toi, avec la même mise et les mêmes frais : tu vois sa courbe pendant la partie, et ses ordres à la fin.";
+
+/**
+ * The opponent of the game about to start. Until the player picks one, it is the one of the
+ * settings (which may still be loading when the form appears).
+ */
+export function useOpponentChoice(): { opponent: Opponent; choose: (opponent: Opponent) => void } {
+  const { defaultOpponent } = useGameSettings();
+  // Coming from a demonstration, the bot just watched is proposed first (`?contre=`).
+  const [searchParams] = useSearchParams();
+  const asked = againstProfile(searchParams.get(AGAINST_PARAM));
+  const [picked, setPicked] = useState<Opponent | null>(null);
+  return { opponent: picked ?? asked ?? defaultOpponent, choose: setPicked };
+}
+
+/** "Sans adversaire" or one of the three bots, each with one line on its character. */
+export function OpponentChoice({ value, onChange, disabled = false }: { value: Opponent; onChange: (opponent: Opponent) => void; disabled?: boolean }) {
+  return (
+    <div className="max-w-[34rem]">
+      <ChoiceList legend="Ton adversaire" options={OPPONENT_OPTIONS} value={value} onChange={onChange} disabled={disabled} />
+      <p className="mt-1.5 text-xs text-ink-2">{OPPONENT_HELP}</p>
+    </div>
   );
 }
 

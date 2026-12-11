@@ -13,6 +13,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   busy = false,
+  confirmDisabled = false,
   error,
   onConfirm,
   onCancel,
@@ -23,6 +24,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel: string;
   busy?: boolean;
+  /** Keeps the confirmation out of reach until the dialog's own condition is met (a word to type). */
+  confirmDisabled?: boolean;
   /** Shown when the confirmed action failed; the dialog stays open. */
   error?: string | null;
   onConfirm: () => void;
@@ -66,7 +69,7 @@ export function ConfirmDialog({
           <Button variant="secondary" onClick={onCancel} disabled={busy}>
             {cancelLabel}
           </Button>
-          <Button onClick={onConfirm} busy={busy}>
+          <Button onClick={onConfirm} busy={busy} disabled={confirmDisabled}>
             {confirmLabel}
           </Button>
         </div>

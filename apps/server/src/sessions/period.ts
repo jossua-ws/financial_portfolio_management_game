@@ -25,8 +25,12 @@ export function periodEnd(start: string, months: number): string {
 /** The latest start whose period of `months` still ends on or before `latestEnd`. */
 export function latestStart(latestEnd: string, months: number): string {
   let start = addMonths(addDays(latestEnd, 1), -months);
-  // Months differ in length: step back until the period really fits.
+  // Months differ in length: the same day, months earlier, can be a few days off either way.
+  // Step back until the period really fits...
   while (periodEnd(start, months) > latestEnd) start = addDays(start, -1);
+  // ...then forward as long as it still does. The 29th, the 30th and the 31st of January all end
+  // their month on the last day of February: counting back from that day only finds the first of them.
+  for (let next = addDays(start, 1); periodEnd(next, months) <= latestEnd; next = addDays(next, 1)) start = next;
   return start;
 }
 

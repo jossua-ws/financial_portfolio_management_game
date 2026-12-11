@@ -1,0 +1,10 @@
+# Left out of the knowledge graph: generated, recorded or throwaway files.
+package-lock.json
+graphify-out/
+design/captures/
+apps/server/src/data/__fixtures__/
+# Scratch copies of the server made while the owner's dev server is running.
+apps/server/.work/
+apps/server/.work-tools/
+# Notification sounds: nothing to read in them.
+.claude/sounds/

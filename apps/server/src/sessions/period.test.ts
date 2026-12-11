@@ -60,6 +60,31 @@ describe("latestStart", () => {
     expect(latestStart("2026-12-07", 6)).toBe("2026-06-08");
     expect(latestStart("2026-12-07", 12)).toBe("2025-12-08");
   });
+
+  it("does not stop short at the end of a month: several starts can end on the same day", () => {
+    // The 29th, the 30th and the 31st of January 2024 all end their month on 28 February.
+    for (const start of ["2024-01-29", "2024-01-30", "2024-01-31"]) expect(periodEnd(start, 1)).toBe("2024-02-28");
+    expect(periodEnd("2024-02-01", 1)).toBe("2024-02-29");
+    expect(latestStart("2024-02-28", 1)).toBe("2024-01-31");
+    // The same in a year that is not a leap year, and over longer periods.
+    expect(latestStart("2023-02-27", 1)).toBe("2023-01-31");
+    expect(latestStart("2023-02-27", 3)).toBe("2022-11-30");
+    expect(latestStart("2023-02-27", 12)).toBe("2022-02-28");
+    expect(latestStart("2024-04-29", 1)).toBe("2024-03-31");
+    expect(latestStart("2024-06-29", 6)).toBe("2023-12-31");
+  });
+
+  it("is exact on every day of four years: the start it gives fits, and the next day does not", () => {
+    for (let latestEnd = "2023-01-01"; latestEnd <= "2026-12-31"; latestEnd = new Date(Date.parse(latestEnd) + 86_400_000).toISOString().slice(0, 10)) {
+      for (const months of [1, 3, 6, 12]) {
+        const start = latestStart(latestEnd, months);
+        const nextDay = new Date(Date.parse(start) + 86_400_000).toISOString().slice(0, 10);
+        if (periodEnd(start, months) > latestEnd || periodEnd(nextDay, months) <= latestEnd) {
+          throw new Error(`latestStart(${latestEnd}, ${months}) gave ${start}`);
+        }
+      }
+    }
+  });
 });
 
 describe("dates written for the player", () => {

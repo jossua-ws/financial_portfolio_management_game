@@ -4,10 +4,11 @@
 import { useEffect } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Disclaimer, DisclaimerText, SkipLink, useTitle } from "../components/AppShell.tsx";
+import { DemoScreen } from "../components/demo/DemoScreen.tsx";
 import { GameScreen } from "../components/game/GameScreen.tsx";
-import { ButtonLink, ErrorState, Loading, Skeleton } from "../components/ui.tsx";
-import { useEnv, usePaths } from "../lib/env.tsx";
-import { openGame, pause, releaseGame, retryConnection, useGame } from "../stores/game.ts";
+import { ButtonLink, ErrorState, Loading, Skeleton, cx } from "../components/ui.tsx";
+import { useEnv, useGameSettings, usePaths } from "../lib/env.tsx";
+import { openGame, pause, releaseGame, retryConnection, setGamePreferences, useGame } from "../stores/game.ts";
 
 /** Failed attempts after which the screen says the server does not answer (about four seconds). */
 const FAILURES_BEFORE_ERROR = 3;
@@ -26,10 +27,17 @@ export function GamePage() {
   // A finished game goes to its result: at once when the player ended it or when it was already
   // finished on arrival, but not when the last day has just been played here. That moment is marked
   // on the game screen, and the player moves on when ready.
-  const over = view?.status === "finished" && !reachedEnd;
+  // A demonstration has no result: when it ends, its own screen says what the bot did.
+  const demo = view?.kind === "demo";
+  const over = view?.status === "finished" && !reachedEnd && !demo;
 
   // A game that no longer exists keeps its last picture in the store: the tab must not keep its name.
   useTitle(current && unknown ? "Partie introuvable" : (view?.title ?? "Partie"));
+
+  // The settings say at which speed a game starts and whether the clock stops when an order executes.
+  // They may arrive after the game: the store takes them whenever they come.
+  const { defaultSpeed, pauseOnFill } = useGameSettings();
+  useEffect(() => setGamePreferences({ defaultSpeed, pauseOnFill }), [defaultSpeed, pauseOnFill]);
 
   useEffect(() => {
     openGame(sessionId, socketFactory);
@@ -125,17 +133,24 @@ export function GamePage() {
       );
   } else {
     inGame = true;
-    content = <GameScreen view={view} footnote={<DisclaimerText>{chartCredit}</DisclaimerText>} />;
+    const footnote = <DisclaimerText>{chartCredit}</DisclaimerText>;
+    content = demo ? <DemoScreen view={view} footnote={footnote} /> : <GameScreen view={view} footnote={footnote} />;
   }
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    // In a game, with two columns and a window tall enough (the `pin` variant), the screen is exactly
+    // as tall as the window: the page itself does not scroll, the right column of the game does.
+    // `--app-top` is the height of anything a host puts above the page (the banner of the /dev sample).
+    <div className={cx("flex min-h-[calc(100dvh-var(--app-top,0px))] flex-col", inGame ? "pin:h-[calc(100dvh-var(--app-top,0px))]" : null)}>
       <SkipLink />
-      <main id="contenu" className="mx-auto w-full max-w-[1440px] flex-1 sm:px-4 sm:py-4 lg:px-6">
+      <main
+        id="contenu"
+        className={cx("mx-auto w-full max-w-[1440px] flex-1 sm:px-4 sm:py-4 lg:px-6", inGame ? "pin:flex pin:min-h-0 pin:flex-col short:py-2" : null)}
+      >
         {content}
       </main>
       {/* From 640px the game screen carries this text at the end of its right column: nothing must
-          sit under the frame there, or the part that stays in view would be pushed up at the end of the page. */}
+          sit under the frame there, where the frame takes the whole height of the window. */}
       <Disclaimer wide className={inGame ? "sm:hidden" : undefined}>
         {chartCredit}
       </Disclaimer>

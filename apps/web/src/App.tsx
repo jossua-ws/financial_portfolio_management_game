@@ -6,11 +6,13 @@ import { Suspense, lazy } from "react";
 import { BrowserRouter, Outlet, Route, Routes } from "react-router";
 import { AppShell } from "./components/AppShell.tsx";
 import { AppProviders, realEnv } from "./lib/env.tsx";
+import { DemosPage } from "./pages/Demos.tsx";
 import { GamesPage } from "./pages/Games.tsx";
 import { HomePage } from "./pages/Home.tsx";
 import { NotFoundPage } from "./pages/NotFound.tsx";
 import { PlayPage } from "./pages/Play.tsx";
 import { ResultPage } from "./pages/Result.tsx";
+import { SettingsPage } from "./pages/Settings.tsx";
 import { WalletPage } from "./pages/Wallet.tsx";
 
 // The game screen carries the chart library: it is fetched when a game is opened, not with the home screen.
@@ -26,15 +28,17 @@ function RealRoot() {
   );
 }
 
-/** The four screens, relative to whichever root mounts them. */
+/** The screens, relative to whichever root mounts them. */
 function screens() {
   return (
     <>
       <Route element={<AppShell />}>
         <Route index element={<HomePage />} />
         <Route path="jouer" element={<PlayPage />} />
+        <Route path="demonstration" element={<DemosPage />} />
         <Route path="mes-parties" element={<GamesPage />} />
         <Route path="porte-monnaie" element={<WalletPage />} />
+        <Route path="reglages" element={<SettingsPage />} />
         <Route path="partie/:sessionId/resultat" element={<ResultPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

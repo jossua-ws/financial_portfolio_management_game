@@ -4,15 +4,16 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, History, Play, SlidersHorizontal, Zap } from "lucide-react";
+import { ArrowRight, Eye, History, Play, SlidersHorizontal, Zap } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { SessionSummary, WalletResponse } from "@portfolio-game/protocol";
 import { useTitle } from "../components/AppShell.tsx";
-import { LaunchFailure, StakeField, useLaunch } from "../components/play/launch.tsx";
-import { Button, ButtonLink, Delta, ErrorState, ICON, Loading, Skeleton, TextButton } from "../components/ui.tsx";
+import { LaunchFailure, OpponentChoice, StakeField, useLaunch, useOpponentChoice } from "../components/play/launch.tsx";
+import { Button, ButtonLink, Delta, ErrorState, ICON, Loading, Skeleton, TextButton, cx } from "../components/ui.tsx";
 import { useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
 import type { Resource } from "../lib/env.tsx";
 import { formatEur, formatEurWhole, formatPct, tieSeparators, toMoneyInputText } from "../lib/format.ts";
+import { OPPONENT_DESCRIPTIONS, botName } from "../lib/labels.ts";
 import { MIN_STAKE_EUR, QUICK_MONTHS, checkStake, defaultStake } from "../lib/newGame.ts";
 
 export function HomePage() {
@@ -62,7 +63,16 @@ export function HomePage() {
             <QuickGame wallet={wallet.resource} onConflict={sessions.reload} />
           )}
 
-          <nav aria-label="Aller plus loin" className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* Three ways in: side by side from 1024px; between 768 and 1024px three columns would squeeze
+              their texts, so the demonstration takes a row of its own above the other two. */}
+          <nav aria-label="Aller plus loin" className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <WayIn
+              to={paths.demos()}
+              icon={Eye}
+              title="Regarder le bot jouer"
+              text="Une démonstration commentée, sans mise : chaque décision du bot t'est expliquée."
+              className="md:col-span-2 lg:col-span-1"
+            />
             <WayIn
               to={paths.play()}
               icon={SlidersHorizontal}
@@ -89,11 +99,14 @@ export function HomePage() {
 }
 
 /** A way into a fuller view: the whole block is the link. */
-function WayIn({ to, icon: Icon, title, text }: { to: string; icon: LucideIcon; title: string; text: string }) {
+function WayIn({ to, icon: Icon, title, text, className }: { to: string; icon: LucideIcon; title: string; text: string; className?: string }) {
   return (
     <Link
       to={to}
-      className="flex items-start gap-3 rounded-card border border-line bg-card p-4 text-ink no-underline transition-colors duration-150 ease-out hover:bg-raised"
+      className={cx(
+        "flex items-start gap-3 rounded-card border border-line bg-card p-4 text-ink no-underline transition-colors duration-150 ease-out hover:bg-raised",
+        className,
+      )}
     >
       <Icon {...ICON} size={20} className="mt-0.5 flex-none text-accent-soft" />
       <span className="min-w-0 flex-1">
@@ -143,6 +156,9 @@ function QuickGame({ wallet, onConflict }: { wallet: Resource<WalletResponse>; o
   // Null until the player types a stake: the default then follows the balance as it loads.
   const [typed, setTyped] = useState<string | null>(null);
   const launch = useLaunch(onConflict);
+  // The opponent of the settings is used as it is, and can be changed in place like the stake.
+  const { opponent, choose } = useOpponentChoice();
+  const [choosing, setChoosing] = useState(false);
 
   const text = typed ?? toMoneyInputText(defaultStake(balance));
   const stake = checkStake(text, balance);
@@ -177,7 +193,7 @@ function QuickGame({ wallet, onConflict }: { wallet: Resource<WalletResponse>; o
               setEditing(true);
               return;
             }
-            void launch.start({ kind: "quick", stakeEur: stake.stakeEur });
+            void launch.start({ kind: "quick", stakeEur: stake.stakeEur, opponent });
           }}
         >
           {editing ? (
@@ -200,6 +216,32 @@ function QuickGame({ wallet, onConflict }: { wallet: Resource<WalletResponse>; o
                 Changer la mise
               </TextButton>
             </p>
+          )}
+          {choosing ? (
+            <OpponentChoice
+              value={opponent}
+              onChange={(value) => {
+                choose(value);
+                launch.clearFailure();
+              }}
+              disabled={launch.busy}
+            />
+          ) : (
+            <div>
+              <p className="flex flex-wrap items-baseline gap-x-3 text-ink">
+                <span>
+                  Adversaire : <strong className="font-semibold">{opponent === "none" ? "aucun, tu joues seul" : `le ${botName(opponent)}`}</strong>
+                </span>
+                <TextButton onClick={() => setChoosing(true)} disabled={launch.busy}>
+                  Changer d'adversaire
+                </TextButton>
+              </p>
+              {opponent === "none" ? null : (
+                <p className="mt-0.5 max-w-[68ch] text-xs text-ink-2">
+                  {OPPONENT_DESCRIPTIONS[opponent]} Il joue la même période que toi, avec la même mise : sa courbe s'affiche à côté de la tienne.
+                </p>
+              )}
+            </div>
           )}
           <LaunchFailure text={launch.failure} />
           <div className="flex flex-wrap items-center gap-3">

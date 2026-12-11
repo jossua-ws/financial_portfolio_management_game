@@ -7,7 +7,7 @@
  */
 import { DEFAULT_WARMUP_BARS, buildScenario } from "@portfolio-game/engine";
 import type { DatedBar, Scenario } from "@portfolio-game/engine";
-import type { ScenarioPresetView, UniverseInstrumentView, UniverseResponse } from "@portfolio-game/protocol";
+import type { DemoView, ScenarioPresetView, UniverseInstrumentView, UniverseResponse } from "@portfolio-game/protocol";
 
 /** mulberry32: small and fully determined by its seed. */
 export function createRng(seed: number): () => number {
@@ -178,6 +178,30 @@ export const SAMPLE_PRESET_SHORT: ScenarioPresetView = {
 };
 
 export const SAMPLE_PRESETS: ScenarioPresetView[] = [SAMPLE_PRESET, SAMPLE_PRESET_SHORT];
+
+/**
+ * The periods of the commented demonstration: three months and three assets each, chosen so that
+ * the three bots take varied decisions on the sample market (purchases, stops that follow the price,
+ * stop-losses hit in the fall, gains taken).
+ */
+export const SAMPLE_DEMOS: DemoView[] = [
+  {
+    id: "exemple-chute",
+    title: "Une chute des marchés (exemple)",
+    description: "Trois mois qui commencent bien, puis les cours décrochent : regarde le bot acheter, protéger ses positions et encaisser ses stop-loss.",
+    instruments: instrumentsOf(["MC.PA", "AAPL", "BTCUSDT"]).map(({ playableFrom: _playableFrom, ...instrument }) => instrument),
+    start: "2020-01-15",
+    end: "2020-04-14",
+  },
+  {
+    id: "exemple-calme",
+    title: "Un marché qui monte doucement (exemple)",
+    description: "Trois mois sans à-coup : le bot entre dans la tendance, remonte ses stop-loss au fil de la hausse et prend quelques gains.",
+    instruments: instrumentsOf(["AIR.PA", "NVDA", "BTCUSDT"]).map(({ playableFrom: _playableFrom, ...instrument }) => instrument),
+    start: "2019-10-01",
+    end: "2019-12-31",
+  },
+];
 
 /** The frozen scenario of a game on the sample market. Throws like the engine when the data cannot make one. */
 export function sampleScenario(game: { id: string; instrumentIds: readonly string[]; start: string; end: string; stakeEur: number }): Scenario {

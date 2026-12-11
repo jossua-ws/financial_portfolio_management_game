@@ -1,36 +1,35 @@
 /**
  * The game screen, laid out as in the validated mock: one framed surface, the chart on the left
  * (about two thirds), the order ticket and the portfolio on the right, a single column under 640px
- * with the chart first.
+ * with the chart first. With two columns the left part never scrolls and the right column scrolls
+ * on its own, so the charts stay in view whatever the player is doing.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import { useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 import type { GamesLocationState } from "../../pages/Games.tsx";
 import { DiscardDialog } from "../DiscardDialog.tsx";
 import { TriangleAlert, X } from "lucide-react";
 import type { SessionView } from "@portfolio-game/protocol";
-import { formatDay, formatNumber, formatPct, formatPrice } from "../../lib/format.ts";
-import { ASSET_CLASS_LABELS } from "../../lib/labels.ts";
-import { fxToday, instrumentOf, quoteOf } from "../../lib/sessionView.ts";
+import { formatDay, formatPct, formatPrice } from "../../lib/format.ts";
+import { opponentLabel } from "../../lib/labels.ts";
+import { raceSentence } from "../../lib/opponent.ts";
+import { daysPlayed, instrumentOf, quoteOf } from "../../lib/sessionView.ts";
 import { dismissProblem, finishGame, pause, selectInstrument, useGame } from "../../stores/game.ts";
-import { CandleChart } from "../CandleChart.tsx";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
-import { EquityChart } from "../EquityChart.tsx";
 import type { EquitySeries } from "../EquityChart.tsx";
 import { FillsList } from "../FillsList.tsx";
 import { usePaths } from "../../lib/env.tsx";
 import { ButtonLink, Delta, ICON } from "../ui.tsx";
-import { ASSET_PANEL_ID, AssetTabs, ClosedTag, tabId } from "./AssetTabs.tsx";
 import { Feed } from "./Feed.tsx";
 import { GameBar } from "./GameBar.tsx";
+import { GAME_FRAME, GAME_GRID, GAME_SIDE } from "./layout.ts";
+import { MarketPane } from "./MarketPane.tsx";
 import { OpenOrders } from "./OpenOrders.tsx";
 import { OrderTicket } from "./OrderTicket.tsx";
 import { Portfolio } from "./Portfolio.tsx";
 
 const HISTORY_LIMIT = 8;
-/** The margin of the page under the frame, in pixels: the left part never reaches lower than that. */
-const MIN_ROOM_AROUND = 16;
 
 export function GameScreen({
   view,
@@ -51,36 +50,6 @@ export function GameScreen({
   const [discarding, setDiscarding] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
 
-  // Two measures place the left part: the height of the bar it sticks under, and what sits above
-  // it before the page has scrolled (the margin of the page, a message under the bar). The second
-  // is taken off its height, so that it fits the window at the top of the page as well as further down.
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const barRef = useRef<HTMLElement | null>(null);
-  const gridRef = useRef<HTMLDivElement | null>(null);
-  const [barHeight, setBarHeight] = useState(64);
-  const [aboveHeight, setAboveHeight] = useState(MIN_ROOM_AROUND);
-  useEffect(() => {
-    const frame = frameRef.current;
-    const bar = barRef.current;
-    const grid = gridRef.current;
-    if (!frame || !bar || !grid) return;
-    const measure = (): void => {
-      const height = Math.round(bar.getBoundingClientRect().height);
-      const gridTop = Math.round(grid.getBoundingClientRect().top + window.scrollY);
-      setBarHeight(height);
-      setAboveHeight(Math.max(MIN_ROOM_AROUND, gridTop - height));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(bar);
-    observer.observe(frame);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, []);
-
   const instrument = (selectedId !== null ? instrumentOf(view, selectedId) : undefined) ?? view.instruments[0];
   const instrumentId = instrument?.id ?? "";
   const quote = instrument ? quoteOf(view, instrument.id) : null;
@@ -90,10 +59,15 @@ export function GameScreen({
     () => view.account.openOrders.filter((order) => order.instrumentId === instrumentId),
     [view.account.openOrders, instrumentId],
   );
-  const equitySeries = useMemo<EquitySeries[]>(() => [{ id: "player", name: "Toi", values: view.equityByDay }], [view.equityByDay]);
-  // equityByDay[0] is the day before the first playable day.
-  const equityLabels = useMemo(() => view.days.slice(Math.max(0, view.startIndex - 1)), [view.days, view.startIndex]);
-
+  // Against a bot, its curve is drawn beside the player's: its value at the close of each day already played, nothing else.
+  const opponent = view.kind !== "demo" && view.bot !== null && view.opponentEquityByDay !== null ? { profile: view.bot.profile, values: view.opponentEquityByDay } : null;
+  const equitySeries = useMemo<EquitySeries[]>(() => {
+    const series: EquitySeries[] = [{ id: "player", name: "Toi", values: view.equityByDay }];
+    if (view.kind !== "demo" && view.bot !== null && view.opponentEquityByDay !== null) {
+      series.push({ id: "bot", name: opponentLabel(view.bot.profile), shortName: "Bot", values: view.opponentEquityByDay });
+    }
+    return series;
+  }, [view.equityByDay, view.opponentEquityByDay, view.bot, view.kind]);
   const openConfirm = (): void => {
     pause();
     setFinishError(null);
@@ -121,11 +95,10 @@ export function GameScreen({
   const today = view.days[view.day];
 
   return (
-    <div
-      ref={frameRef}
-      className="border-line bg-card shadow-float sm:rounded-card sm:border"
-      style={{ "--game-bar-h": `${barHeight}px`, "--game-above": `${aboveHeight}px` } as CSSProperties}
-    >
+    // With two columns and a window tall enough (the `pin` variant), the frame fills the height the
+    // page gives it and nothing in it grows past that: the bar and the messages keep their height,
+    // the grid under them takes the rest.
+    <div className={GAME_FRAME}>
       <GameBar
         view={view}
         onFinish={openConfirm}
@@ -133,7 +106,6 @@ export function GameScreen({
           pause();
           setDiscarding(true);
         }}
-        barRef={barRef}
         quoteLine={
           <>
             <span className="font-semibold text-ink">{instrument.name}</span>
@@ -152,20 +124,25 @@ export function GameScreen({
       />
 
       {reachedEnd && view.status === "finished" ? (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line bg-raised px-4 py-3">
+        <div role="status" className="flex flex-none flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line bg-raised px-4 py-3 short:py-2">
           <div className="min-w-0">
             <p className="font-semibold text-ink">La période est terminée : tu as joué les {view.totalDays} jours.</p>
-            <p className="max-w-[68ch] text-ink-2">
+            {/* In a low window the charts need this paragraph's room; the result page says the same. */}
+            <p className="max-w-[68ch] text-ink-2 short:hidden">
               Ton portefeuille a été évalué au dernier cours et sa valeur est revenue dans ton porte-monnaie. Regarde une dernière fois
               tes graphiques, puis passe au résultat.
             </p>
           </div>
-          <ButtonLink to={resultPath}>Voir mon résultat</ButtonLink>
+          {/* The result takes the place of the game in the history: "back" from it must not land on a
+              finished game, which would send the player straight to the result again. */}
+          <ButtonLink to={resultPath} replace>
+            Voir mon résultat
+          </ButtonLink>
         </div>
       ) : null}
 
       {problem ? (
-        <div role="alert" className="flex items-start gap-2 border-b border-line bg-raised px-4 py-2.5 text-ink">
+        <div role="alert" className="flex flex-none items-start gap-2 border-b border-line bg-raised px-4 py-2.5 text-ink">
           <TriangleAlert {...ICON} className="mt-0.5 flex-none text-down" />
           <p className="min-w-0 flex-1">{problem}</p>
           <button
@@ -180,65 +157,30 @@ export function GameScreen({
       ) : null}
 
       {/* With two columns and a window tall enough (the `pin` variant), the left part (the market and the
-          portfolio curve) stays in view under the bar while the right column scrolls with the page. It
-          takes exactly the height left under the bar. Both charts start from a minimum (160px of candles,
-          96px of curve) and share the room above it, three parts for the candles and two for the curve;
-          once the curve has reached its full 168px, the candles take the rest. Should the window be too
-          short even for the minimums, the left part scrolls on its own rather than hide anything.
-          On a phone everything is one column, and the bar keeps the price in view. */}
-      <div ref={gridRef} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.6fr)_minmax(280px,1fr)] xl:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
-        <div
-          className={
-            "min-w-0 p-3 sm:p-4 pin:sticky pin:top-[var(--game-bar-h)] pin:flex pin:h-[calc(100dvh-var(--game-bar-h)-var(--game-above))] " +
-            "pin:flex-col pin:self-start pin:overflow-y-auto pin:py-3"
+          portfolio curve) never scrolls: it has exactly the height left under the bar, and never more
+          (see MarketPane). The right column scrolls on its own, so every action stays reachable with
+          the charts still in view. In a narrower or a lower window everything is one page that scrolls,
+          and the bar keeps the price in view. */}
+      <div className={GAME_GRID}>
+        <MarketPane
+          view={view}
+          instrument={instrument}
+          onSelect={selectInstrument}
+          fills={fills}
+          orders={orders}
+          equityTitle="Valeur du portefeuille"
+          equitySeries={equitySeries}
+          {...(opponent
+            ? { equityLead: raceSentence(opponent.profile, view.account.equityEur, opponent.values.at(-1) ?? view.stakeEur, daysPlayed(view)) }
+            : {})}
+          equityEmptyHint={
+            opponent
+              ? "Les deux courbes se dessinent à partir du premier jour joué. Passe au jour suivant pour commencer."
+              : "La courbe se dessine à partir du premier jour joué. Passe au jour suivant pour commencer."
           }
-        >
-          <AssetTabs view={view} selectedId={instrument.id} onSelect={selectInstrument} />
+        />
 
-          <div id={ASSET_PANEL_ID} role="tabpanel" aria-labelledby={tabId(instrument.id)} className="mt-4 pin:flex pin:flex-[3_0_auto] pin:flex-col">
-            <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h2 className="text-sm font-semibold text-ink">{instrument.name}</h2>
-              <span className="text-price text-ink">{quote ? formatPrice(quote.price, currency) : "–"}</span>
-              {quote && quote.changePct !== null && quote.openToday ? (
-                <Delta value={quote.changePct} digits={1}>
-                  {formatPct(quote.changePct)}
-                </Delta>
-              ) : null}
-              {quote && !quote.openToday ? <ClosedTag /> : null}
-              <span className="num w-full text-xs text-ink-2 sm:ml-auto sm:w-auto">
-                {ASSET_CLASS_LABELS[instrument.assetClass]}
-                {currency === "USD" ? ` · cotée en dollars, 1 $ = ${formatNumber(fxToday(view, "USD"), { digits: 4 })} € aujourd'hui` : null}
-                {quote && !quote.openToday ? " · marché fermé aujourd'hui, dernier cours connu" : null}
-              </span>
-            </div>
-
-            <CandleChart
-              instrument={instrument}
-              days={view.days}
-              bars={view.bars[instrument.id] ?? []}
-              fills={fills}
-              orders={orders}
-              fill
-              className="pin:flex pin:flex-1 pin:flex-col"
-            />
-          </div>
-
-          {/* 9rem holds the title, 96px of curve and the note; 13.5rem holds the full 168px of curve. */}
-          <section aria-labelledby="titre-valeur" className="mt-5 pin:mt-4 pin:flex pin:max-h-[13.5rem] pin:min-h-0 pin:flex-[2_0_9rem] pin:flex-col">
-            <h2 id="titre-valeur" className="mb-2 flex-none text-sm font-semibold text-ink">
-              Valeur du portefeuille
-            </h2>
-            <EquityChart
-              series={equitySeries}
-              labels={equityLabels}
-              baseline={view.stakeEur}
-              fill
-              emptyHint="La courbe se dessine à partir du premier jour joué. Passe au jour suivant pour commencer."
-            />
-          </section>
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-6 border-t border-line p-3 sm:border-l sm:border-t-0 sm:p-4">
+        <div className={GAME_SIDE}>
           <OrderTicket key={instrument.id} view={view} instrument={instrument} openToday={quote?.openToday ?? false} />
           <Feed view={view} />
           <Portfolio view={view} />

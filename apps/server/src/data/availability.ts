@@ -178,7 +178,7 @@ export interface AvailabilityOptions {
 
 /**
  * Reads the availability from the bars stored in the cache. The dates only move when the cache
- * gains history, so they are computed again only after a fetch was logged; `latestEnd` follows the clock.
+ * gains history, so they are computed again only after a fetch succeeded; `latestEnd` follows the clock.
  */
 export function createAvailabilityReader(options: AvailabilityOptions): AvailabilityReader {
   const { db, now } = options;
@@ -187,7 +187,7 @@ export function createAvailabilityReader(options: AvailabilityOptions): Availabi
   const lookbackDays = warmupLookbackDays(warmupBars);
 
   const selectDates = db.prepare("SELECT date FROM bars_daily WHERE instrument_id = ? ORDER BY date");
-  const selectLastFetch = db.prepare("SELECT MAX(id) AS last FROM fetch_log");
+  const selectLastFetch = db.prepare("SELECT MAX(id) AS last FROM fetch_log WHERE ok = 1");
 
   function datesOf(seriesId: string): string[] {
     return selectDates.all(seriesId).map((row) => String(row.date));
@@ -207,7 +207,9 @@ export function createAvailabilityReader(options: AvailabilityOptions): Availabi
   let memo: { lastFetch: number; playableFrom: Map<string, string>; earliestStart: string | undefined } | undefined;
 
   return () => {
-    // Every provider call, successful or not, adds a row to the log: its last id tells whether the cache may have changed.
+    // Only a fetch that succeeded changes the stored bars, and each one adds a row to the log: the last
+    // id of those rows tells whether the cache may have changed. A failed fetch adds a row too, and
+    // changes nothing: a machine that is offline must not read every series again at each attempt.
     const lastFetch = Number(selectLastFetch.get()?.last ?? 0);
     if (memo?.lastFetch !== lastFetch) {
       const playableFrom = readPlayableFrom();

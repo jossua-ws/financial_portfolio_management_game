@@ -1,14 +1,14 @@
 /**
  * Orders waiting for their execution, each with the condition it waits for and a way to cancel it.
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { Order } from "@portfolio-game/engine";
 import type { InstrumentView, SessionView } from "@portfolio-game/protocol";
 import { formatPrice } from "../../lib/format.ts";
-import { orderConditionLabel, orderKindLabel, orderSizeLabel } from "../../lib/labels.ts";
+import { CANCEL_MESSAGES, orderConditionLabel, orderKindLabel, orderSizeLabel } from "../../lib/labels.ts";
 import { gameDayNumber, instrumentOf } from "../../lib/sessionView.ts";
 import { cancelOrder, useGame } from "../../stores/game.ts";
-import { Button, EmptyState } from "../ui.tsx";
+import { Button, EmptyState, TextButton } from "../ui.tsx";
 
 function protectionsLabel(order: Order, instrument: InstrumentView | undefined): string | null {
   const currency = instrument?.quoteCcy ?? "EUR";
@@ -77,6 +77,58 @@ export function OpenOrders({ view }: { view: SessionView }) {
           })}
         </ul>
       )}
+      <CancelledOrders view={view} />
     </section>
+  );
+}
+
+/** How many cancelled orders are listed before the player asks for the rest. */
+const CANCELLED_SHOWN = 3;
+
+/** "annulé, car il ne reste plus rien à vendre" as a sentence of its own. */
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * The orders that left the list without being executed, each with the reason. That reason is told
+ * once in "Ce qui vient de se passer", which a reload empties: here it stays. An executed order is
+ * not repeated: it is in "Tes ordres exécutés", with its price and its fees.
+ */
+function CancelledOrders({ view }: { view: SessionView }) {
+  const [all, setAll] = useState(false);
+  const headingId = useId();
+  // `closedOrders` holds the last orders that left the list, most recent first: executed and cancelled alike.
+  const cancelled = view.account.closedOrders.filter((order) => order.status === "cancelled");
+  if (cancelled.length === 0) return null;
+  const shown = all ? cancelled : cancelled.slice(0, CANCELLED_SHOWN);
+
+  return (
+    <div className="mt-4">
+      <h3 id={headingId} className="text-xs font-semibold text-ink-2">
+        Annulés récemment
+      </h3>
+      <ul aria-labelledby={headingId} className="m-0 list-none p-0">
+        {shown.map((order) => {
+          const instrument = instrumentOf(view, order.instrumentId);
+          return (
+            <li key={order.id} className="border-b border-line/55 py-2">
+              <p className="min-w-0 text-ink">
+                {orderKindLabel(order)} · {instrument?.name ?? order.instrumentId}
+              </p>
+              <p className="num text-xs text-ink-2">
+                {orderSizeLabel(order, instrument)}, {orderConditionLabel(order, instrument)}
+              </p>
+              <p className="text-xs text-ink">{capitalized(order.cancelReason !== undefined ? CANCEL_MESSAGES[order.cancelReason] : "annulé")}.</p>
+            </li>
+          );
+        })}
+      </ul>
+      {cancelled.length > CANCELLED_SHOWN ? (
+        <TextButton className="mt-2" onClick={() => setAll((value) => !value)} aria-expanded={all}>
+          {all ? "Ne montrer que les plus récents" : `Voir les ${cancelled.length - CANCELLED_SHOWN} précédents`}
+        </TextButton>
+      ) : null}
+    </div>
   );
 }

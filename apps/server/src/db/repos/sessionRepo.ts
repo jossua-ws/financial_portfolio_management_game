@@ -1,11 +1,15 @@
-import type { SessionStatus } from "@portfolio-game/engine";
-import type { InstrumentView, SessionKind } from "@portfolio-game/protocol";
+import type { BotProfile, SessionStatus } from "@portfolio-game/engine";
+import type { InstrumentView } from "@portfolio-game/protocol";
 import type { Db } from "../db.ts";
+import { parseStoredProfile, parseStoredProfileId } from "./storedProfile.ts";
+
+/** The kinds of game. A demonstration is not one: it lives in its own table (see demoRepo.ts). */
+export type GameKind = "preset" | "custom" | "quick";
 
 /** A session without its scenario and its state: enough to list games and to route a command. */
 export interface SessionRecord {
   id: string;
-  kind: SessionKind;
+  kind: GameKind;
   /** Null for a custom or a quick game. */
   presetId: string | null;
   title: string;
@@ -24,11 +28,24 @@ export interface SessionRecord {
   day: number;
   /** Equity at the close of the current day. */
   equityEur: number;
+  /**
+   * The bot that plays the same period beside the player, with the parameters it had when the game
+   * was created; null for a game played alone.
+   */
+  opponent: BotProfile | null;
+  /**
+   * The id of the stored profile, read even when its parameters are no longer a profile (`opponent`
+   * is then null); null for a game played alone. A finished game names its opponent by it: the bot's
+   * play was frozen with the result and is never computed again, so its parameters need not be read.
+   */
+  opponentId: BotProfile["id"] | null;
+  /** The opponent's return over the days played, in percent: set when the game ends, null before and without opponent. */
+  opponentReturnPct: number | null;
   createdAt: string;
   finishedAt: string | null;
 }
 
-export interface NewSession extends SessionRecord {
+export interface NewSession extends Omit<SessionRecord, "opponentId"> {
   scenarioJson: string;
   stateJson: string;
 }
@@ -39,6 +56,8 @@ export interface SessionProgress {
   equityEur: number;
   finishedAt: string | null;
   stateJson: string;
+  /** Left as it is when absent. */
+  opponentReturnPct?: number | null;
 }
 
 export interface SessionRepo {
@@ -52,16 +71,16 @@ export interface SessionRepo {
   stateJson(id: string): string | undefined;
   saveProgress(id: string, progress: SessionProgress): void;
   /**
-   * Erases a game: its commands, its result, its scenario and the session itself. The lines of the
-   * wallet ledger are not touched. Several statements: call it inside a transaction.
+   * Erases a game: its commands, its result, its analysis, its scenario and the session itself. The
+   * lines of the wallet ledger are not touched. Several statements: call it inside a transaction.
    */
   delete(id: string): void;
 }
 
 const RECORD_COLUMNS =
-  "id, kind, preset_id, title, start_date, end_date, instruments_json, status, stake_eur, start_index, day_count, day, equity_eur, created_at, finished_at";
+  "id, kind, preset_id, title, start_date, end_date, instruments_json, status, stake_eur, start_index, day_count, day, equity_eur, created_at, finished_at, opponent_json, opponent_return_pct";
 
-function toKind(value: unknown): SessionKind {
+function toKind(value: unknown): GameKind {
   return value === "custom" || value === "quick" ? value : "preset";
 }
 
@@ -81,6 +100,11 @@ function toRecord(row: Record<string, unknown>): SessionRecord {
     dayCount: Number(row.day_count),
     day: Number(row.day),
     equityEur: Number(row.equity_eur),
+    // A profile that cannot be read back plays no more: a game in progress goes on alone. A finished
+    // game still names the bot it was played against (see `sessionSummary`).
+    opponent: parseStoredProfile(row.opponent_json),
+    opponentId: parseStoredProfileId(row.opponent_json),
+    opponentReturnPct: typeof row.opponent_return_pct === "number" ? row.opponent_return_pct : null,
     createdAt: String(row.created_at),
     finishedAt: row.finished_at === null ? null : String(row.finished_at),
   };
@@ -88,7 +112,7 @@ function toRecord(row: Record<string, unknown>): SessionRecord {
 
 export function createSessionRepo(db: Db): SessionRepo {
   const insert = db.prepare(
-    `INSERT INTO sessions (${RECORD_COLUMNS}, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (${RECORD_COLUMNS}, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertScenario = db.prepare("INSERT INTO session_scenarios (session_id, scenario_json) VALUES (?, ?)");
   const selectOne = db.prepare(`SELECT ${RECORD_COLUMNS} FROM sessions WHERE id = ?`);
@@ -99,9 +123,11 @@ export function createSessionRepo(db: Db): SessionRepo {
   const update = db.prepare(
     "UPDATE sessions SET status = ?, day = ?, equity_eur = ?, finished_at = ?, state_json = ? WHERE id = ?",
   );
+  const updateOpponentReturn = db.prepare("UPDATE sessions SET opponent_return_pct = ? WHERE id = ?");
   // Children first: each of these tables references `sessions`.
   const deleteCommands = db.prepare("DELETE FROM commands WHERE session_id = ?");
   const deleteResult = db.prepare("DELETE FROM results WHERE session_id = ?");
+  const deleteDebrief = db.prepare("DELETE FROM debriefs WHERE session_id = ?");
   const deleteScenario = db.prepare("DELETE FROM session_scenarios WHERE session_id = ?");
   const deleteSession = db.prepare("DELETE FROM sessions WHERE id = ?");
 
@@ -123,6 +149,8 @@ export function createSessionRepo(db: Db): SessionRepo {
         session.equityEur,
         session.createdAt,
         session.finishedAt,
+        session.opponent === null ? null : JSON.stringify(session.opponent),
+        session.opponentReturnPct,
         session.stateJson,
       );
       insertScenario.run(session.id, session.scenarioJson);
@@ -148,10 +176,12 @@ export function createSessionRepo(db: Db): SessionRepo {
     },
     saveProgress(id, progress) {
       update.run(progress.status, progress.day, progress.equityEur, progress.finishedAt, progress.stateJson, id);
+      if (progress.opponentReturnPct !== undefined) updateOpponentReturn.run(progress.opponentReturnPct, id);
     },
     delete(id) {
       deleteCommands.run(id);
       deleteResult.run(id);
+      deleteDebrief.run(id);
       deleteScenario.run(id);
       deleteSession.run(id);
     },

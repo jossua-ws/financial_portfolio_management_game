@@ -52,8 +52,14 @@ describe("hello", () => {
     if (!scenario) throw new Error("no scenario was loaded");
     expect(view).toEqual({
       sessionId,
+      kind: "preset",
       title: "Trio de test",
+      shortTitle: "Trio de test",
       status: "active",
+      // Played alone: no bot, no curve of an opponent, and the cards are for demonstrations only.
+      bot: null,
+      opponentEquityByDay: null,
+      cards: null,
       instruments: [
         { id: "AAPL", name: "Apple", assetClass: "stock_us", quoteCcy: "USD" },
         { id: "MC.PA", name: "LVMH", assetClass: "stock_fr", quoteCcy: "EUR" },
@@ -69,7 +75,7 @@ describe("hello", () => {
         BTCUSDT: scenario.bars.BTCUSDT?.slice(0, scenario.startIndex),
       },
       fxUsd: scenario.fx.USD.slice(0, scenario.startIndex),
-      account: { cashEur: 2_000, equityEur: 2_000, feesPaidEur: 0, realizedPnlEur: 0, positions: [], openOrders: [] },
+      account: { cashEur: 2_000, equityEur: 2_000, feesPaidEur: 0, realizedPnlEur: 0, positions: [], openOrders: [], closedOrders: [] },
       equityByDay: [2_000],
       fills: [],
       feeRate: 0.001,
@@ -374,6 +380,8 @@ describe("a game that can no longer be valued", () => {
         totalDays: 5,
         equityEur: 1_000,
         returnPct: 0,
+        opponent: "none",
+        opponentReturnPct: null,
         createdAt: expect.any(String),
         finishedAt: expect.any(String),
       },
@@ -385,12 +393,22 @@ describe("a game that can no longer be valued", () => {
       startIndex: 8,
       equityByDay: [1_000],
       fills: [],
+      // A void game reveals nothing: not what was held, not what was ordered, and nothing to compare it with.
+      finalPositions: [],
+      orders: [],
+      benchmark: null,
+      opponent: null,
+      findings: [],
     });
     expect(result.days).toHaveLength(8);
     expect((await test.rest("GET", `/api/sessions/${sessionId}`)).body).toEqual(result.summary);
 
-    // LVMH trades every day of this calendar: a `null` in a frame could only be a number JSON could not write.
-    for (const frame of test.outbound.filter((sent) => sent.channel === "ws")) expect(frame.raw).not.toContain("null");
+    // LVMH trades every day of this calendar: a `null` in a frame could only be a number JSON could not
+    // write, once the fields that are null by contract in a game played alone are set aside.
+    for (const frame of test.outbound.filter((sent) => sent.channel === "ws")) {
+      const withoutBot = frame.raw.replace(/"(bot|opponentEquityByDay|cards|newOpponentEquity|newCards)":null/g, '"$1":0');
+      expect(withoutBot).not.toContain("null");
+    }
   }
 
   it("ends the game on the day its equity stops being a number, and gives the stake back", async () => {

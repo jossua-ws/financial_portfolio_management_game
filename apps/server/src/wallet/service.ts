@@ -31,7 +31,8 @@ export interface WalletServiceDeps {
 
 const TOP_UP_REFUSALS: Record<TopUpRefusal, () => ApiFailure> = {
   invalid_amount: () => new ApiFailure(400, "invalid_amount", "Le montant de la recharge est invalide."),
-  amount_too_large: () => new ApiFailure(400, "amount_too_large", "Une recharge ne peut pas dépasser 1 000 000 €."),
+  // Narrow no-break spaces between thousands and a no-break space before the unit, as everywhere an amount is written.
+  amount_too_large: () => new ApiFailure(400, "amount_too_large", "Une recharge ne peut pas dépasser 1 000 000 €."),
   game_active: () =>
     new ApiFailure(409, "game_active", "Tu ne peux pas recharger ton porte-monnaie pendant une partie. Termine-la d'abord."),
 };

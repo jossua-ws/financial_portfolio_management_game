@@ -5,15 +5,21 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe",
+            "command": "cmd.exe",
             "args": [
+              "/d",
+              "/c",
+              "start",
+              "/b",
+              "powershell.exe",
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Calendar.wav').PlaySync() } catch { [console]::beep(880,250) }"
+              "& { $f = Join-Path $env:TEMP 'claude-sound-hook.txt'; $w = 'C:\\Windows\\Media\\Windows Notify Calendar.wav'; foreach ($d in @($env:CLAUDE_PROJECT_DIR, $env:USERPROFILE)) { if ($d) { $p = Join-Path $d '.claude\\sounds\\goutte.wav'; if (Test-Path -LiteralPath $p) { $w = $p; break } } }; try { (New-Object System.Media.SoundPlayer $w).PlaySync(); Set-Content -Path $f -Value ('Stop : son joue, ' + (Get-Date -Format o) + ', ' + $w) } catch { Set-Content -Path $f -Value ('Stop : erreur, ' + (Get-Date -Format o) + ', ' + $_.Exception.Message); [console]::beep(880,250) } }",
+              ">nul",
+              "2>&1"
             ],
-            "timeout": 15,
-            "async": true
+            "timeout": 10
           }
         ]
       }
@@ -23,15 +29,21 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe",
+            "command": "cmd.exe",
             "args": [
+              "/d",
+              "/c",
+              "start",
+              "/b",
+              "powershell.exe",
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Messaging.wav').PlaySync() } catch { [console]::beep(1175,250) }"
+              "& { $f = Join-Path $env:TEMP 'claude-sound-hook.txt'; $w = 'C:\\Windows\\Media\\Windows Notify Messaging.wav'; foreach ($d in @($env:CLAUDE_PROJECT_DIR, $env:USERPROFILE)) { if ($d) { $p = Join-Path $d '.claude\\sounds\\question.wav'; if (Test-Path -LiteralPath $p) { $w = $p; break } } }; try { (New-Object System.Media.SoundPlayer $w).PlaySync(); Set-Content -Path $f -Value ('Notification : son joue, ' + (Get-Date -Format o) + ', ' + $w) } catch { Set-Content -Path $f -Value ('Notification : erreur, ' + (Get-Date -Format o) + ', ' + $_.Exception.Message); [console]::beep(1175,250) } }",
+              ">nul",
+              "2>&1"
             ],
-            "timeout": 15,
-            "async": true
+            "timeout": 10
           }
         ]
       }
@@ -42,15 +54,21 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe",
+            "command": "cmd.exe",
             "args": [
+              "/d",
+              "/c",
+              "start",
+              "/b",
+              "powershell.exe",
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "try { (New-Object System.Media.SoundPlayer 'C:\\Windows\\Media\\Windows Notify Messaging.wav').PlaySync() } catch { [console]::beep(1175,250) }"
+              "& { $f = Join-Path $env:TEMP 'claude-sound-hook.txt'; $w = 'C:\\Windows\\Media\\Windows Notify Messaging.wav'; foreach ($d in @($env:CLAUDE_PROJECT_DIR, $env:USERPROFILE)) { if ($d) { $p = Join-Path $d '.claude\\sounds\\question.wav'; if (Test-Path -LiteralPath $p) { $w = $p; break } } }; try { (New-Object System.Media.SoundPlayer $w).PlaySync(); Set-Content -Path $f -Value ('Question : son joue, ' + (Get-Date -Format o) + ', ' + $w) } catch { Set-Content -Path $f -Value ('Question : erreur, ' + (Get-Date -Format o) + ', ' + $_.Exception.Message); [console]::beep(1175,250) } }",
+              ">nul",
+              "2>&1"
             ],
-            "timeout": 15,
-            "async": true
+            "timeout": 10
           }
         ]
       }

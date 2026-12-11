@@ -5,13 +5,22 @@
 import type { SessionView } from "@portfolio-game/protocol";
 import { formatEur, formatPct, formatPrice } from "../../lib/format.ts";
 import { unitsLabel } from "../../lib/labels.ts";
+import { cashOutlook } from "../../lib/orders.ts";
+import { showSection } from "../../lib/scroll.ts";
 import { instrumentOf } from "../../lib/sessionView.ts";
 import { selectInstrument, startProtecting, startSelling } from "../../stores/game.ts";
 import { Delta, EmptyState, TextButton } from "../ui.tsx";
+import { TICKET_ID } from "./layout.ts";
+
+/** Brings the order ticket into view once it shows the asset just asked for (the ticket of another asset is a new one). */
+function showTicket(): void {
+  requestAnimationFrame(() => showSection(TICKET_ID));
+}
 
 export function Portfolio({ view }: { view: SessionView }) {
   const { account } = view;
   const active = view.status === "active";
+  const cash = cashOutlook(view);
 
   return (
     <section aria-labelledby="titre-positions">
@@ -65,11 +74,24 @@ export function Portfolio({ view }: { view: SessionView }) {
                   </p>
                 ) : null}
                 {active ? (
+                  // Both open the order ticket, which sits higher up the column: it is brought into view.
                   <div className="mt-1 flex justify-end gap-4">
-                    <TextButton onClick={() => startProtecting(position.instrumentId)} aria-label={`Protéger ${name} par un stop-loss`}>
+                    <TextButton
+                      onClick={() => {
+                        startProtecting(position.instrumentId);
+                        showTicket();
+                      }}
+                      aria-label={`Protéger ${name} par un stop-loss`}
+                    >
                       Protéger
                     </TextButton>
-                    <TextButton onClick={() => startSelling(position.instrumentId)} aria-label={`Vendre ${name}`}>
+                    <TextButton
+                      onClick={() => {
+                        startSelling(position.instrumentId);
+                        showTicket();
+                      }}
+                      aria-label={`Vendre ${name}`}
+                    >
                       Vendre
                     </TextButton>
                   </div>
@@ -83,6 +105,13 @@ export function Portfolio({ view }: { view: SessionView }) {
       <dl className="num m-0 mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
         <dt className="text-ink-2">Liquidités (argent non investi)</dt>
         <dd className="m-0 text-right text-ink">{formatEur(account.cashEur)}</dd>
+        {/* Nothing is set aside for an order that waits: the cash shown is whole, and this says what is already spoken for. */}
+        {active && cash.pendingEur > 0.005 ? (
+          <>
+            <dt className="pl-3 text-xs text-ink-2">dont pour tes achats en attente, environ</dt>
+            <dd className="m-0 text-right text-xs text-ink-2">{formatEur(cash.pendingEur)}</dd>
+          </>
+        ) : null}
         <dt className="font-semibold text-ink">Valeur du portefeuille</dt>
         <dd className="m-0 text-right font-semibold text-ink">{formatEur(account.equityEur)}</dd>
       </dl>

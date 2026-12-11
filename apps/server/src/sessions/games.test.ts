@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { UNIVERSE } from "../data/universe.ts";
 import type { TestApp, TestSocket } from "../testing/harness.ts";
 import { cleanup, cmdId, createGame, createGameFrom, finishGame, fixedRandom, startApp, testAvailability } from "../testing/harness.ts";
-import { QUICK_GAME_DRAWS } from "./manager.ts";
+import { QUICK_GAME_DRAWS, QUICK_GAME_FETCH_FAILURES } from "./manager.ts";
 import { formatPeriod, periodEnd } from "./period.ts";
 
 afterEach(cleanup);
@@ -88,6 +88,8 @@ describe("a custom game", () => {
       totalDays: 132,
       equityEur: 1_500,
       returnPct: 0,
+      opponent: "none",
+      opponentReturnPct: null,
       createdAt: NOW,
       finishedAt: null,
     };
@@ -157,6 +159,10 @@ describe("a custom game", () => {
     ["a period that ends one day after the last final prices", custom({ start: "2026-06-09", months: 6 })],
     ["a period that ends in the future", custom({ start: "2026-11-01", months: 12 })],
     ["a start in the future", custom({ start: "2031-01-01", months: 1 })],
+    // Its end falls in the year 10000, which is not written as a date any more and sorts before every date.
+    ["a start in the last month of the year 9999", custom({ start: "9999-12-15", months: 1 })],
+    ["a start in the year 9999 for a game of a year", custom({ start: "9999-06-01", months: 12 })],
+    ["the last day a date can name", custom({ start: "9999-12-31", months: 6 })],
   ])("refuses %s, and says between which dates a game can be played", async (_label, body) => {
     const test = await startApp();
 
@@ -377,7 +383,19 @@ describe("a quick game", () => {
     expect(await wallet(test)).toMatchObject({ balanceEur: 10_000, committedEur: 0, canTopUp: true });
   });
 
-  it("does not draw again when the prices cannot be fetched: the next draw would not be answered either", async () => {
+  it("draws again when the prices of the game that came out cannot be fetched: the next one may need no download", async () => {
+    // The first draw reaches past what the cache holds on a machine that is offline; the second does not.
+    const test = await startApp({ random: fixedRandom(0.999999, 0.95, 0.35, 0.5, 0, 0, 0, 0) });
+    test.loader.failWith(new Error("fetch failed"), 1);
+
+    const sessionId = await createGameFrom(test, quick);
+
+    expect(test.loader.requests.map((request) => request.start)).toEqual(["2026-06-08", "2005-01-03"]);
+    expect(await summaryOf(test, sessionId)).toMatchObject({ kind: "quick", start: "2005-01-03" });
+    expect((await wallet(test)).entries.map((entry) => entry.kind)).toEqual(["stake", "welcome"]);
+  });
+
+  it("gives up at the second draw whose prices cannot be fetched: the cache will not do without a connection", async () => {
     const test = await startApp({ random: fixedRandom(0.31, 0.52, 0.73, 0.94) });
     test.loader.failWith(new Error("fetch failed"));
 
@@ -385,7 +403,7 @@ describe("a quick game", () => {
 
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: "scenario_unavailable", message: expect.stringContaining("connexion") });
-    expect(test.loader.requests).toHaveLength(1);
+    expect(test.loader.requests).toHaveLength(QUICK_GAME_FETCH_FAILURES);
     expect(count(test, "sessions")).toBe(0);
     expect(await wallet(test)).toMatchObject({ balanceEur: 10_000, committedEur: 0, canTopUp: true });
   });

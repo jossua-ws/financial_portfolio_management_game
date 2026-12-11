@@ -12,3 +12,15 @@ playwright-report/
 .claude/worktrees/
 design/captures/
 .impeccable/
+
+# Scratch copies of the server (see CLAUDE.md, "Quand l'utilisateur a lancé npm run dev").
+apps/server/.work/
+apps/server/.work-tools/
+
+# graphify: the graph, its report, its page and the reviewed community names are versioned;
+# the caches and the machine-specific files are rebuilt locally.
+graphify-out/*
+!graphify-out/graph.json
+!graphify-out/GRAPH_REPORT.md
+!graphify-out/graph.html
+!graphify-out/.graphify_labels.json

@@ -311,6 +311,33 @@ describe("the availability read from the bar cache", () => {
     expect(after.playableFrom).not.toBe(before.playableFrom);
   });
 
+  it("is not computed again after a fetch that failed: only one that succeeded can have changed the cache", async () => {
+    const test = await startApp({ market: { cachedUntil: "2010-01-31" } });
+    const market = test.market;
+    if (!market) throw new Error("no market");
+    const read = createAvailabilityReader({ db: test.db, now: () => Date.parse(MARKET_NOW) });
+    const before = read();
+    const failures = () => Number(test.db.prepare("SELECT COUNT(*) AS n FROM fetch_log WHERE ok = 0").get()?.n);
+
+    // A machine that is offline: every attempt adds a failure to the log, and changes no bar.
+    market.failWith(new Error("getaddrinfo ENOTFOUND query1.finance.yahoo.com"));
+    for (const id of ["MC.PA", "AAPL", "EURUSD=X"]) await expect(market.cache.getDailyBars(id, "2010-02-01", "2010-03-04")).rejects.toThrow("ENOTFOUND");
+    expect(failures()).toBe(3);
+
+    // The very same answer, not one computed again from the 26 series.
+    expect(read().playableFrom).toBe(before.playableFrom);
+
+    market.failWith(undefined);
+    await market.cache.getDailyBars("MC.PA", "2010-02-01", "2010-03-04");
+    const after = read();
+    expect(after.playableFrom).not.toBe(before.playableFrom);
+    expect(after.playableFrom).toEqual(before.playableFrom);
+    // And it settles again on that one, whatever fails afterwards.
+    market.failWith(new Error("offline again"));
+    await expect(market.cache.getDailyBars("AAPL", "2010-02-01", "2010-03-04")).rejects.toThrow("offline again");
+    expect(read().playableFrom).toBe(after.playableFrom);
+  });
+
   it("has nothing to offer on an empty cache", async () => {
     const test = await startApp();
     const read = createAvailabilityReader({ db: test.db, now: () => Date.parse(MARKET_NOW) });

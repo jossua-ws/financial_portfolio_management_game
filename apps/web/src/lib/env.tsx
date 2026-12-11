@@ -4,7 +4,8 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { WalletResponse } from "@portfolio-game/protocol";
+import type { BotProfileId } from "@portfolio-game/engine";
+import type { SettingsResponse, WalletResponse } from "@portfolio-game/protocol";
 import { httpApi } from "./api.ts";
 import type { ApiClient } from "./api.ts";
 import { browserSocketFactory } from "./socket.ts";
@@ -33,11 +34,26 @@ export interface Paths {
   play: () => string;
   /** The same page with the stake step of a proposed period already open. */
   playPreset: (presetId: string) => string;
+  /** The same page with one of the bots already chosen as the opponent (after a demonstration of it). */
+  playAgainst: (profile: BotProfileId) => string;
+  /** "Regarder le bot jouer": where a demonstration is chosen. The demonstration itself is opened like a game. */
+  demos: () => string;
   /** Games played and the game in progress. */
   games: () => string;
   wallet: () => string;
+  settings: () => string;
   game: (sessionId: string) => string;
   result: (sessionId: string) => string;
+}
+
+/** `?contre=prudent` on the play page: the opponent proposed first, whatever the settings say. */
+export const AGAINST_PARAM = "contre";
+const AGAINST_SLUGS: Record<BotProfileId, string> = { prudent: "prudent", balanced: "equilibre", aggressive: "agressif" };
+
+/** The bot a `?contre=` parameter names, or null when it names none. */
+export function againstProfile(value: string | null): BotProfileId | null {
+  const match = (Object.keys(AGAINST_SLUGS) as BotProfileId[]).find((profile) => AGAINST_SLUGS[profile] === value);
+  return match ?? null;
 }
 
 export function pathsFor(base: string): Paths {
@@ -45,8 +61,11 @@ export function pathsFor(base: string): Paths {
     home: () => (base === "" ? "/" : base),
     play: () => `${base}/jouer`,
     playPreset: (presetId) => `${base}/jouer?jouer=${encodeURIComponent(presetId)}`,
+    playAgainst: (profile) => `${base}/jouer?${AGAINST_PARAM}=${AGAINST_SLUGS[profile]}`,
+    demos: () => `${base}/demonstration`,
     games: () => `${base}/mes-parties`,
     wallet: () => `${base}/porte-monnaie`,
+    settings: () => `${base}/reglages`,
     game: (sessionId) => `${base}/partie/${encodeURIComponent(sessionId)}`,
     result: (sessionId) => `${base}/partie/${encodeURIComponent(sessionId)}/resultat`,
   };
@@ -127,7 +146,9 @@ export function useWallet(): ResourceHandle<WalletResponse> {
 export function AppProviders({ env, children }: { env: AppEnv; children: ReactNode }) {
   return (
     <EnvContext.Provider value={env}>
-      <WalletProvider>{children}</WalletProvider>
+      <WalletProvider>
+        <SettingsProvider>{children}</SettingsProvider>
+      </WalletProvider>
     </EnvContext.Provider>
   );
 }
@@ -137,4 +158,37 @@ function WalletProvider({ children }: { children: ReactNode }) {
   const load = useCallback(() => api.getWallet(), [api]);
   const handle = useResource(load);
   return <WalletContext.Provider value={handle}>{children}</WalletContext.Provider>;
+}
+
+/* ------------------------------------------------------------------------------------------- settings */
+
+const SettingsContext = createContext<ResourceHandle<SettingsResponse> | null>(null);
+
+/**
+ * The settings decide how a game starts (opponent, speed, pause) on several screens, so they are
+ * loaded once and shared. A screen that only reads them uses `useGameSettings`, which never waits.
+ */
+export function useSettings(): ResourceHandle<SettingsResponse> {
+  const handle = useContext(SettingsContext);
+  if (!handle) throw new Error("useSettings must be used inside AppProviders");
+  return handle;
+}
+
+/** What the server answers before the player has changed anything. */
+export const DEFAULT_GAME_SETTINGS: SettingsResponse["game"] = { defaultOpponent: "balanced", defaultSpeed: 1, pauseOnFill: true };
+
+/**
+ * How a game starts, as the settings say. While they load, or when they cannot be read, the
+ * defaults of the server apply: launching a game never waits for the settings.
+ */
+export function useGameSettings(): SettingsResponse["game"] {
+  const { resource } = useSettings();
+  return resource.status === "ready" ? resource.data.game : DEFAULT_GAME_SETTINGS;
+}
+
+function SettingsProvider({ children }: { children: ReactNode }) {
+  const { api } = useEnv();
+  const load = useCallback(() => api.getSettings(), [api]);
+  const handle = useResource(load);
+  return <SettingsContext.Provider value={handle}>{children}</SettingsContext.Provider>;
 }

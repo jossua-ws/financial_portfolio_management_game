@@ -8,10 +8,11 @@ import { Link, useSearchParams } from "react-router";
 import { CalendarDays, Play } from "lucide-react";
 import type { ScenarioPresetView, SessionSummary, UniverseResponse, WalletResponse } from "@portfolio-game/protocol";
 import { useTitle } from "../components/AppShell.tsx";
-import { LaunchFailure, StakeField, useLaunch } from "../components/play/launch.tsx";
+import { LaunchFailure, OpponentChoice, StakeField, useLaunch, useOpponentChoice } from "../components/play/launch.tsx";
 import { Button, ButtonLink, EmptyState, ErrorState, Hint, ICON, Loading, Segmented, Skeleton, cx } from "../components/ui.tsx";
-import { useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
+import { AGAINST_PARAM, againstProfile, useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
 import { formatDay, formatEur, formatEurWhole, tieSeparators, toMoneyInputText } from "../lib/format.ts";
+import { botName } from "../lib/labels.ts";
 import { FAMILIES, GAME_MONTHS, MAX_INSTRUMENTS, MIN_STAKE_EUR, checkCustomGame, checkStake, defaultStake, isPlayable } from "../lib/newGame.ts";
 import type { GameMonths } from "../lib/newGame.ts";
 
@@ -32,6 +33,8 @@ export function PlayPage() {
   const reloadWallet = wallet.reload;
   useEffect(() => reloadWallet(), [reloadWallet]);
 
+  // Coming from a demonstration: the bot just watched is the opponent proposed in every form below.
+  const against = againstProfile(searchParams.get(AGAINST_PARAM));
   const requested = searchParams.get("jouer");
   const [openPresetId, setOpenPresetId] = useState<string | null>(requested);
   useEffect(() => {
@@ -57,6 +60,19 @@ export function PlayPage() {
         <p className="mt-2 max-w-[68ch] text-ink-2">
           Rejoue une période proposée, ou compose ta partie : la date de départ, la durée et les actifs que tu veux suivre.
         </p>
+        {against !== null ? (
+          <p className="mt-2 max-w-[68ch] text-ink">
+            Tu viens de regarder le {botName(against)} : il est déjà choisi comme adversaire ci-dessous. Tu peux en changer au moment de miser.
+          </p>
+        ) : (
+          <p className="mt-2 max-w-[68ch] text-ink-2">
+            Pas encore prêt à miser ?{" "}
+            <Link to={paths.demos()} className="text-accent-soft">
+              Regarde d'abord le bot jouer
+            </Link>{" "}
+            : une démonstration commentée, sans mise.
+          </p>
+        )}
       </div>
 
       {activeGame ? (
@@ -213,6 +229,7 @@ function StakeStep({
   const text = typed ?? toMoneyInputText(defaultStake(balance));
   const [showError, setShowError] = useState(false);
   const launch = useLaunch(onConflict);
+  const { opponent, choose } = useOpponentChoice();
 
   // Opening the step moves the focus to the amount, and brings the step into view.
   useEffect(() => {
@@ -247,11 +264,11 @@ function StakeStep({
       formRef.current?.querySelector<HTMLInputElement>("input")?.focus();
       return;
     }
-    void launch.start({ kind: "preset", presetId: preset.id, stakeEur: stake.stakeEur });
+    void launch.start({ kind: "preset", presetId: preset.id, stakeEur: stake.stakeEur, opponent });
   };
 
   return (
-    <form ref={formRef} onSubmit={onSubmit} noValidate className="mt-4 flex flex-col gap-3 border-t border-line pt-4" aria-label={`Mise pour ${preset.title}`}>
+    <form ref={formRef} onSubmit={onSubmit} noValidate className="mt-4 flex flex-col gap-3 border-t border-line pt-4" aria-label={`Mise et adversaire pour ${preset.title}`}>
       <StakeField
         value={text}
         onChange={(value) => {
@@ -265,6 +282,14 @@ function StakeStep({
       <p className="max-w-[68ch] text-xs text-ink-2">
         La mise est prélevée sur ton porte-monnaie et te revient à la fin de la partie, augmentée de ton gain ou diminuée de ta perte.
       </p>
+      <OpponentChoice
+        value={opponent}
+        onChange={(value) => {
+          choose(value);
+          launch.clearFailure();
+        }}
+        disabled={launch.busy}
+      />
       <LaunchFailure text={launch.failure} />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" busy={launch.busy}>
@@ -306,8 +331,9 @@ function CustomGame({
   const stake = typedStake ?? toMoneyInputText(defaultStake(balance));
   const [submitted, setSubmitted] = useState(false);
   const launch = useLaunch(onConflict);
+  const { opponent, choose } = useOpponentChoice();
 
-  const check = checkCustomGame({ start, months, instrumentIds: chosen, stake }, universe, balance);
+  const check = checkCustomGame({ start, months, instrumentIds: chosen, stake, opponent }, universe, balance);
   const full = chosen.length >= MAX_INSTRUMENTS;
   const dateValid = check.errors.start === undefined;
 
@@ -440,6 +466,15 @@ function CustomGame({
         }}
         balanceEur={balance}
         error={submitted ? check.errors.stake : undefined}
+        disabled={launch.busy}
+      />
+
+      <OpponentChoice
+        value={opponent}
+        onChange={(value) => {
+          choose(value);
+          launch.clearFailure();
+        }}
         disabled={launch.busy}
       />
 

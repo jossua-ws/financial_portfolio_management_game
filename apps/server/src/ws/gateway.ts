@@ -12,7 +12,7 @@ import { ClientMessage } from "@portfolio-game/protocol";
 import type { ServerMessage } from "@portfolio-game/protocol";
 import type { FastifyInstance } from "fastify";
 import type { SessionManager } from "../sessions/manager.ts";
-import { protocolError, sessionDiscardedNotice } from "../sessions/manager.ts";
+import { protocolError, sessionDiscardedNotice } from "../sessions/protocolErrors.ts";
 
 /** Largest inbound frame accepted, in bytes. An order is a few hundred bytes; `ws` closes the socket beyond this. */
 export const MAX_WS_PAYLOAD_BYTES = 16 * 1024;

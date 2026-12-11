@@ -7,11 +7,38 @@
 @custom-variant desk (@media (min-width: 640px) and (pointer: fine));
 
 /*
- * The game screen pins its left part (market, charts) under the bar while the right column scrolls.
- * That needs two columns and a window tall enough to hold the pinned part: under that (a phone held
- * sideways, a very short window) the page simply scrolls.
+ * The game screen takes exactly the height of the window: its left part (market, charts) never
+ * scrolls, and its right column (order ticket, portfolio, orders) scrolls on its own.
+ *
+ * That needs two columns and a window that holds, without scrolling, the bar of the game, one row
+ * of asset tabs, the smallest readable candles and the smallest readable curve. How tall that is
+ * depends on the width, because the bar is one row from 1280px, two rows from 768px and up to four
+ * under it (the heights below were measured on the screen, with six assets and two curves):
+ *   - from 1280px wide: 540px high;
+ *   - from 768px wide:  600px high;
+ *   - under 768px wide: never. Two columns that narrow leave the charts some 330px: the screen is
+ *     one page that scrolls, as on a phone.
+ * Under those heights the page simply scrolls as a whole, and the bar keeps the clock in view.
  */
-@custom-variant pin (@media (min-width: 640px) and (min-height: 640px));
+@custom-variant pin {
+  @media (min-width: 1280px) and (min-height: 540px), (min-width: 768px) and (min-height: 600px) {
+    @slot;
+  }
+}
+
+/* A pinned game screen in a low window (a laptop at 150 %): the notes under the charts give their room to the charts. */
+@custom-variant short {
+  @media (min-width: 1280px) and (min-height: 540px) and (max-height: 719.98px), (min-width: 768px) and (min-height: 600px) and (max-height: 719.98px) {
+    @slot;
+  }
+}
+
+/*
+ * A window too low for the foot of the order ticket to stay in view (the button with its total and
+ * its warnings, up to some 230px): pinned there, it would leave the fields no room to scroll in.
+ * The foot then scrolls with the form.
+ */
+@custom-variant squat (@media (max-height: 479.98px));
 
 @layer base {
   :root {
@@ -70,6 +97,33 @@
   dialog::backdrop {
     background: color-mix(in srgb, var(--color-page) 72%, transparent);
   }
+}
+
+/* A column that scrolls inside the screen: a thin scrollbar in the colours of the charter, and the page behind stays still. */
+@utility scroll-column {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+/* A row that scrolls sideways when it holds more than its width (the asset tabs): same thin scrollbar. */
+@utility scroll-row {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+/* A short note that has just been written ("Enregistré"): it comes in once, so that a repeated one is seen to be new. */
+@keyframes note-in {
+  from {
+    opacity: 0.3;
+  }
+}
+
+@utility note-in {
+  animation: note-in 300ms ease-out;
 }
 
 /* Visible focus on a segmented option whose radio input is visually hidden. Inset: the group clips its corners. */

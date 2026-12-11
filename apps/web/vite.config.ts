@@ -40,6 +40,10 @@ const DENIED_FILES = [
   "**/.git/**",
   // The folder of the database (see apps/server/src/paths.ts), whatever it comes to hold.
   `${literalGlob(path.join(REPO_ROOT, "data"))}/**`,
+  // The file of the API keys, by its name, wherever it sits (it follows the database, and DB_PATH can
+  // put that anywhere), with the temporary file it is written to before being renamed.
+  "**/secrets.json",
+  "**/.secrets.json.*",
   // Any SQLite file anywhere, with its write-ahead log and its shared-memory file.
   "*.db",
   "*.db-wal",

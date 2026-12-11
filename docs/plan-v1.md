@@ -190,3 +190,33 @@ Portefeuille persistant aux cours du moment, alimenté par le porte-monnaie. Une
 - `npm test` : tests Vitest du moteur et tests d'intégration du serveur, sans réseau.
 - `npm run dev`, puis le parcours « à observer » du jalon en cours, piloté dans Chrome avec `agent-browser`, captures à l'appui.
 - Un appel réel à Claude pour vérifier le débrief (environ 0,10 $).
+
+## Compléments du jalon 2, validés le 2026-12-09
+
+Ces décisions complètent ou remplacent ce qui précède pour le jalon 2.
+
+**Bot, démo, adversaire**
+- Les trois profils sont accessibles dès le jalon 2 ; leur verrouillage par niveaux arrive au jalon 3.
+- L'adversaire se choisit au lancement de chaque partie (rapide, période proposée, libre) : sans adversaire, ou l'un des trois profils. Un réglage fixe l'adversaire proposé par défaut.
+- La démo commentée porte sur une ou deux périodes fixes et courtes (environ trois mois, trois actifs), choisies pour que le bot y prenne des décisions variées.
+
+**Intelligence artificielle : facultative**
+- L'application doit rester entièrement utilisable sans clé API. Le bot, la démo, la courbe de l'adversaire et l'analyse de fin de partie fonctionnent par règles, sans réseau.
+- L'IA ne sert qu'à rédiger l'analyse de fin de partie. Elle est désactivée par défaut : aucune requête ne part vers un fournisseur tant que le joueur ne l'a pas activée dans les réglages. Pas d'aide de l'IA pendant la partie.
+- Fournisseurs : Anthropic (clé du joueur, choix du modèle), ou tout service au format OpenAI « chat completions » à une adresse donnée par le joueur (OpenAI, Mistral, modèle local).
+- Déclenchement au choix : automatique à la fin de chaque partie, ou à la demande depuis la page de résultat.
+- La clé est enregistrée dans un fichier à part, hors de la base (`data/secrets.json`, ignoré par git), et n'est jamais renvoyée au navigateur, qui n'en connaît que la provenance et les quatre derniers caractères. Changer l'adresse d'un service efface la clé enregistrée pour lui. Une clé `ANTHROPIC_API_KEY` présente dans l'environnement est reconnue mais n'active rien.
+
+**Page Réglages** (entrée de la barre de navigation)
+- Analyse par IA : activation, fournisseur, clé, modèle, déclenchement, bouton de test (liste les modèles, gratuit).
+- Jeu : adversaire par défaut, vitesse de lecture par défaut, pause automatique quand un ordre s'exécute.
+- Remise à zéro des parties et du porte-monnaie, avec confirmation (les cours et les réglages sont conservés).
+
+**Écran de partie**
+- Dans une fenêtre d'au moins 1280 × 540 px, ou d'au moins 768 × 600 px, l'écran occupe exactement la hauteur de la fenêtre : la partie gauche (actifs, graphiques) ne défile jamais, la colonne de droite (ordre, positions, ordres) défile seule. Les onglets des actifs tiennent sur une seule ligne quel que soit leur nombre. Dans une fenêtre plus petite, la page défile en entier comme avant.
+
+**Limites du jalon 1 traitées au jalon 2**
+- Positions finales dans le résultat, ordres clos conservés dans la vue du compte, avertissement quand l'objectif de gain est sous le prix d'achat.
+
+**Interface**
+- Les recommandations issues d'`impeccable` et d'`ui-ux-pro-max` sont produites en lecture seule : aucune n'est appliquée sans l'accord de l'utilisateur.

@@ -69,18 +69,21 @@ export function ButtonLink({
   to,
   variant = "primary",
   size = "regular",
+  replace = false,
   className,
   children,
 }: {
   to: string;
   variant?: ButtonVariant;
   size?: keyof typeof BUTTON_SIZES;
+  /** The page it leads to takes the place of this one in the history: "back" then skips this one. */
+  replace?: boolean;
   className?: string;
   children: ReactNode;
 }) {
   const hover = variant === "primary" ? "hover:brightness-110 active:translate-y-px" : "hover:bg-raised";
   return (
-    <Link to={to} className={cx(buttonClass(variant, size, className), hover)}>
+    <Link to={to} replace={replace} className={cx(buttonClass(variant, size, className), hover)}>
       {children}
     </Link>
   );
@@ -185,12 +188,15 @@ export interface ChoiceOption<T extends string> {
  */
 export function ChoiceList<T extends string>({
   legend,
+  hideLegend = false,
   options,
   value,
   onChange,
   disabled = false,
 }: {
   legend: string;
+  /** Hides the legend from the eye when a title beside the list already names it. */
+  hideLegend?: boolean;
   options: ReadonlyArray<ChoiceOption<T>>;
   value: T;
   onChange: (value: T) => void;
@@ -199,7 +205,7 @@ export function ChoiceList<T extends string>({
   const name = useId();
   return (
     <fieldset className="m-0 min-w-0 border-0 p-0" disabled={disabled}>
-      <legend className="mb-1 p-0 text-xs text-ink-2">{legend}</legend>
+      <legend className={hideLegend ? "sr-only" : "mb-1 p-0 text-xs text-ink-2"}>{legend}</legend>
       <div className="overflow-hidden rounded-control border border-line">
         {options.map((option) => (
           <label
@@ -228,7 +234,107 @@ export function ChoiceList<T extends string>({
   );
 }
 
+/* ------------------------------------------------------------------------------------------ switches */
+
+/**
+ * An option that is on or off. A native checkbox announced as a switch; its state is also written
+ * beside it, so that it never depends on the colour of the track. The name comes from the element
+ * `labelledBy` points at (the title of the setting).
+ */
+export function Switch({
+  checked,
+  onChange,
+  labelledBy,
+  describedBy,
+  disabled = false,
+  onLabel = "Activé",
+  offLabel = "Désactivé",
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  labelledBy: string;
+  describedBy?: string;
+  disabled?: boolean;
+  onLabel?: string;
+  offLabel?: string;
+}) {
+  return (
+    <label className={cx("group inline-flex min-h-11 items-center gap-2.5 desk:min-h-9", disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer")}>
+      <input
+        type="checkbox"
+        role="switch"
+        className="peer sr-only"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+      />
+      <span
+        aria-hidden="true"
+        className={
+          "relative h-6 w-10 flex-none rounded-full border border-line bg-page transition-colors duration-150 ease-out " +
+          "peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-soft"
+        }
+      >
+        <span className="absolute left-[3px] top-[3px] h-4 w-4 rounded-full bg-ink-2 transition-transform duration-150 ease-out group-has-[:checked]:translate-x-4 group-has-[:checked]:bg-on-accent" />
+      </span>
+      {/* The switch itself says "on" or "off" to assistive technology: this word is for the eye. */}
+      <span aria-hidden="true" className="text-sm font-medium text-ink">
+        {checked ? onLabel : offLabel}
+      </span>
+    </label>
+  );
+}
+
 /* ------------------------------------------------------------------------------------------- fields */
+
+interface SelectFieldProps<T extends string> {
+  label: string;
+  /** Hides the label from the eye when the row already carries it as its title. */
+  hideLabel?: boolean;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  value: T;
+  onChange: (value: T) => void;
+  hint?: ReactNode;
+  disabled?: boolean;
+  className?: string;
+}
+
+/** A single choice in a native list, for more options than a segmented control holds. Same box as a field. */
+export function SelectField<T extends string>({ label, hideLabel = false, options, value, onChange, hint, disabled = false, className }: SelectFieldProps<T>) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  return (
+    <div className={cx("min-w-0", className)}>
+      <label htmlFor={id} className={hideLabel ? "sr-only" : "mb-1 block text-xs text-ink-2"}>
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value as T)}
+        aria-describedby={hint ? hintId : undefined}
+        className={
+          "h-11 w-full min-w-0 rounded-control border border-line bg-page px-2 text-base text-ink transition-colors duration-150 ease-out " +
+          "hover:border-ink-2 disabled:cursor-not-allowed disabled:opacity-55 desk:h-[38px] desk:text-sm"
+        }
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      {hint ? (
+        <p id={hintId} className="mt-1 text-xs text-ink-2">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 interface FieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "id"> {
   label: string;

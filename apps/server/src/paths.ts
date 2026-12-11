@@ -11,3 +11,11 @@ export const REPO_ROOT = path.resolve(here, "..", "..", "..");
 export const DATA_DIR = path.join(REPO_ROOT, "data");
 
 export const DB_PATH = path.join(DATA_DIR, "app.db");
+
+/**
+ * The file that holds the API keys of the AI providers when SECRETS_PATH names no other: beside the
+ * database, never inside it. For data/app.db that is data/secrets.json, in the git-ignored folder.
+ */
+export function defaultSecretsPath(dbPath: string = DB_PATH): string {
+  return path.join(path.dirname(dbPath), "secrets.json");
+}

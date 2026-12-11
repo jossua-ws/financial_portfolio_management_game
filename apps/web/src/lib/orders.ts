@@ -6,11 +6,11 @@
  * exactly what the server would refuse.
  */
 import { validateOrder } from "@portfolio-game/engine";
-import type { Account, OrderRequest, OrderType, Position, RejectReason, Scenario, Side } from "@portfolio-game/engine";
+import type { Account, Order, OrderRequest, OrderType, Position, RejectReason, Scenario, Side } from "@portfolio-game/engine";
 import type { InstrumentView, SessionView } from "@portfolio-game/protocol";
 import { formatEur, formatPrice, moneyProblemText, parseDecimal, parseMoney } from "./format.ts";
 import { REJECT_MESSAGES, unitsLabel } from "./labels.ts";
-import { fxToday, quoteOf } from "./sessionView.ts";
+import { fxToday, quoteOf, visibleScenario } from "./sessionView.ts";
 
 export type Sizing = "amount" | "qty";
 
@@ -60,6 +60,8 @@ export interface TicketContext {
   cashEur: number;
   /** Quantity currently held; 0 when there is no position. */
   heldQty: number;
+  /** Average price paid for what is held, in the quote currency; null when there is no position. */
+  avgPrice: number | null;
 }
 
 export function ticketContext(view: SessionView, instrument: InstrumentView): TicketContext {
@@ -71,6 +73,7 @@ export function ticketContext(view: SessionView, instrument: InstrumentView): Ti
     feeRate: view.feeRate,
     cashEur: view.account.cashEur,
     heldQty: position?.qty ?? 0,
+    avgPrice: position ? position.avgPriceNative : null,
   };
 }
 
@@ -98,6 +101,23 @@ export interface TicketCheck {
   /** Things the player should know that do not block the order. */
   warnings: string[];
   estimate: Estimate | null;
+  /**
+   * The pending stop-losses (or objectives) this stop-loss (or objective) takes the place of: the
+   * ticket says so before the player confirms, and cancels them once the new one is placed.
+   */
+  replaces: Order[];
+  /** That replacement in a sentence; null when nothing is replaced. */
+  replaceNotice: string | null;
+}
+
+/**
+ * Whether the problem of a field is shown yet. A field the player filled and left is checked at
+ * once; an empty one is only reported after an attempt to send the ticket. Leaving an empty field is
+ * not a mistake: after an order sent with the Enter key the ticket empties itself with the cursor
+ * still in the amount, and the next click anywhere must not turn that field red.
+ */
+export function fieldErrorShown(text: string, state: { submitted: boolean; touched: boolean }): boolean {
+  return state.submitted || (state.touched && text.trim() !== "");
 }
 
 function readPositive(text: string): number | "empty" | "invalid" {
@@ -123,16 +143,7 @@ function engineState(view: SessionView): { scenario: Scenario; account: Account 
     };
   }
   return {
-    scenario: {
-      id: view.sessionId,
-      instruments: view.instruments,
-      days: view.days,
-      startIndex: view.startIndex,
-      bars: view.bars,
-      fx: { USD: view.fxUsd },
-      feeRate: view.feeRate,
-      startingCashEur: view.stakeEur,
-    },
+    scenario: visibleScenario(view),
     account: {
       cashEur: view.account.cashEur,
       positions,
@@ -168,6 +179,72 @@ export function pendingBuysEur(view: SessionView): number {
     total += (order.qty ?? 0) * price * fxToday(view, instrument.quoteCcy) * (1 + view.feeRate);
   }
   return total;
+}
+
+export interface CashOutlook {
+  cashEur: number;
+  /** What the buys still waiting will take when they execute, fees included. An estimate: a limit buy fills at its price or better. */
+  pendingEur: number;
+  /** The cash left for a new purchase once those are paid; never negative. */
+  freeEur: number;
+}
+
+/** The cash, and the part of it that the pending buys will take. Nothing is reserved: the cash is only checked when each order executes. */
+export function cashOutlook(view: SessionView): CashOutlook {
+  const cashEur = view.account.cashEur;
+  const pendingEur = pendingBuysEur(view);
+  return { cashEur, pendingEur, freeEur: Math.max(0, cashEur - pendingEur) };
+}
+
+/** Under the amount of a purchase: the cash, and what is left of it once the buys already waiting are paid. */
+export function cashHint(outlook: CashOutlook): string {
+  const cash = formatEur(outlook.cashEur);
+  if (!(outlook.pendingEur > 0.005)) return `Liquidités disponibles (ton argent non investi) : ${cash}`;
+  const pending = formatEur(outlook.pendingEur);
+  if (!(outlook.freeEur > 0.005)) {
+    return `Liquidités (ton argent non investi) : ${cash}. Tes achats en attente en prendront déjà la totalité (environ ${pending}).`;
+  }
+  return `Liquidités (ton argent non investi) : ${cash}. Tes achats en attente en prendront environ ${pending} : il t'en reste environ ${formatEur(outlook.freeEur)} pour un nouvel achat.`;
+}
+
+/**
+ * The pending protections a new stop-loss or a new objective takes the place of.
+ *
+ * A position has one stop-loss per unit held: a second one on the same units would leave two orders
+ * for one protection, and the lower of the two would never act. So a new stop-loss replaces the
+ * pending stop-losses of that asset as soon as, together, they would cover more than is held (the
+ * same goes for an objective and the pending objectives). Stops on distinct parts of a position are
+ * left alone: selling half at one level and half at another is a choice.
+ */
+export function replacedProtections(openOrders: readonly Order[], request: OrderRequest, heldQty: number): Order[] {
+  if (request.side !== "sell" || (request.type !== "stop" && request.type !== "limit")) return [];
+  const same = openOrders.filter((order) => order.status === "open" && order.instrumentId === request.instrumentId && order.side === "sell" && order.type === request.type);
+  const covered = same.reduce((sum, order) => sum + (order.qty ?? 0), 0);
+  return (request.qty ?? 0) + covered > heldQty * (1 + 1e-9) ? same : [];
+}
+
+/** "66,00 $", "66,00 $ et 70,00 $", "62,00 $, 66,00 $ et 70,00 $". */
+function listed(items: string[]): string {
+  const last = items.pop();
+  if (last === undefined) return "";
+  return items.length === 0 ? last : `${items.join(", ")} et ${last}`;
+}
+
+/** What replacing those protections does, said before the player confirms. */
+function replaceNoticeOf(replaced: readonly Order[], request: OrderRequest, context: TicketContext): string | null {
+  if (replaced.length === 0) return null;
+  const { instrument, heldQty } = context;
+  const stop = request.type === "stop";
+  const levels = listed(replaced.flatMap((order) => (stop ? order.stopPrice : order.limitPrice) ?? []).map((level) => formatPrice(level, instrument.quoteCcy)));
+  const several = replaced.length > 1;
+  const notice = stop
+    ? `Ce stop-loss remplace ${several ? "tes stop-loss actuels" : "ton stop-loss actuel"} à ${levels}.`
+    : `Cet objectif de gain remplace ${several ? "tes objectifs actuels" : "ton objectif actuel"} à ${levels}.`;
+  const qty = request.qty ?? 0;
+  if (!(qty < heldQty * (1 - 1e-9))) return notice;
+  // The new order covers a part only, and the old ones go: the rest of the position loses its protection.
+  const rest = unitsLabel(heldQty - qty, instrument);
+  return `${notice} Il ne porte que sur ${unitsLabel(qty, instrument)} : le reste de ta position (${rest}) n'aura plus ${stop ? "de stop-loss" : "d'objectif de gain"}.`;
 }
 
 function estimateOf(draft: TicketDraft, context: TicketContext, request: OrderRequest): Estimate | null {
@@ -238,6 +315,8 @@ export function checkTicket(draft: TicketDraft, context: TicketContext, view: Se
       rejected: "no_position",
       warnings,
       estimate: null,
+      replaces: [],
+      replaceNotice: null,
     };
   }
 
@@ -271,6 +350,16 @@ export function checkTicket(draft: TicketDraft, context: TicketContext, view: Se
       errors.limitPrice = "Indique un prix supérieur à zéro.";
     } else {
       request.limitPrice = limit;
+      // An "objectif de gain" under what the units cost is not a gain: the order is allowed (selling
+      // on a rebound is a choice), but the player is told what it will do. Only while the order would
+      // really wait for that price: an objective the market has already passed sells at the market,
+      // and the warning below says so.
+      const waits = lastClose === null || limit > lastClose;
+      if (draft.side === "sell" && waits && context.avgPrice !== null && limit < context.avgPrice * (1 - 1e-9)) {
+        warnings.push(
+          `Ton objectif (${formatPrice(limit, currency)}) est sous ton prix d'achat moyen (${formatPrice(context.avgPrice, currency)}) : à ce cours, tu vendras à perte.`,
+        );
+      }
       if (lastClose !== null) {
         if (draft.side === "buy" && limit >= lastClose) {
           warnings.push(
@@ -348,12 +437,12 @@ export function checkTicket(draft: TicketDraft, context: TicketContext, view: Se
   }
 
   if (Object.keys(errors).length > 0) {
-    return { request: null, errors, formError: null, rejected: null, warnings: [], estimate: null };
+    return { request: null, errors, formError: null, rejected: null, warnings: [], estimate: null, replaces: [], replaceNotice: null };
   }
 
   const rejected = serverVerdict(view, request);
   if (rejected !== null) {
-    return { request: null, errors, formError: REJECT_MESSAGES[rejected], rejected, warnings: [], estimate: null };
+    return { request: null, errors, formError: REJECT_MESSAGES[rejected], rejected, warnings: [], estimate: null, replaces: [], replaceNotice: null };
   }
 
   const estimate = estimateOf(draft, context, request);
@@ -370,5 +459,6 @@ export function checkTicket(draft: TicketDraft, context: TicketContext, view: Se
       );
     }
   }
-  return { request, errors, formError: null, rejected: null, warnings, estimate };
+  const replaces = replacedProtections(view.account.openOrders, request, context.heldQty);
+  return { request, errors, formError: null, rejected: null, warnings, estimate, replaces, replaceNotice: replaceNoticeOf(replaces, request, context) };
 }

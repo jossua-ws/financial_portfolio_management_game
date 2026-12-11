@@ -3,19 +3,21 @@
  * chosen by the player, a quick game drawn by the server. Decided before anything is loaded or
  * staked; the refusals raised here depend on the request and on the available history alone.
  */
-import type { CreateSessionBody, SessionKind } from "@portfolio-game/protocol";
+import type { CreateSessionBody } from "@portfolio-game/protocol";
 import { QUICK_GAME_MONTHS } from "@portfolio-game/protocol";
 import type { MarketAvailability } from "../data/availability.ts";
 import { addDays, daysInRange } from "../data/dates.ts";
 import type { UniverseInstrument } from "../data/universe.ts";
 import { findInstrument, UNIVERSE } from "../data/universe.ts";
+import type { GameKind } from "../db/repos/sessionRepo.ts";
 import { ApiFailure } from "../http/errors.ts";
 import { formatFrenchDate, formatPeriod, latestStart, periodEnd } from "./period.ts";
 import type { ScenarioPreset } from "./presets.ts";
 import { findPreset } from "./presets.ts";
+import { CUSTOM_GAME_NAME, QUICK_GAME_NAME } from "./views.ts";
 
 export interface GamePlan {
-  kind: SessionKind;
+  kind: GameKind;
   /** Null for a custom or a quick game. */
   presetId: string | null;
   /** French, shown as is. */
@@ -60,8 +62,11 @@ export function planCustomGame(body: CustomGameBody, availability: MarketAvailab
   const { earliestStart, latestEnd, playableFrom } = availability;
   if (earliestStart === undefined) throw marketNotLoaded();
 
-  const end = periodEnd(body.start, body.months);
-  if (body.start < earliestStart || end > latestEnd) {
+  // The start is checked on its own first. Dates are compared as text, which only holds for years of
+  // four digits: a start in the year 9999 ends in the year 10000, written "+010000-…", and that text
+  // sorts before every date. A start that is itself within the known history cannot end there.
+  const end = body.start > latestEnd ? undefined : periodEnd(body.start, body.months);
+  if (body.start < earliestStart || end === undefined || end > latestEnd) {
     throw new ApiFailure(
       400,
       "invalid_period",
@@ -94,7 +99,7 @@ export function planCustomGame(body: CustomGameBody, availability: MarketAvailab
   return {
     kind: "custom",
     presetId: null,
-    title: `Partie libre · ${formatPeriod(body.start, end)}`,
+    title: `${CUSTOM_GAME_NAME} · ${formatPeriod(body.start, end)}`,
     start: body.start,
     end,
     instrumentIds: body.instrumentIds,
@@ -154,7 +159,7 @@ export function drawQuickGame(
   return {
     kind: "quick",
     presetId: null,
-    title: `Partie rapide · ${formatPeriod(start, end)}`,
+    title: `${QUICK_GAME_NAME} · ${formatPeriod(start, end)}`,
     start,
     end,
     instrumentIds: [french.id, american.id, third.id],

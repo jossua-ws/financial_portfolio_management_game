@@ -124,6 +124,18 @@ describe("planCustomGame", () => {
     expect(refusal({ instrumentIds: ["NOPE"] })).toMatchObject({ code: "instrument_unavailable" });
     expect(refusal({ instrumentIds: ["NOPE"] }).message).not.toContain("NOPE");
   });
+
+  it("refuses a start beyond the known history before working out where its period would end", () => {
+    // In the year 9999 a period ends in the year 10000: a date written "+010000-…", which sorts
+    // before every date of four digits and would pass for one within the history.
+    for (const start of ["9999-01-01", "9999-06-01", "9999-12-15", "9999-12-31", "2026-12-08", "5000-01-01"]) {
+      for (const months of [1, 3, 6, 12] as const) {
+        expect(() => planCustomGame({ ...body, start, months }, availability)).toThrow(expect.objectContaining({ statusCode: 400, code: "invalid_period" }));
+      }
+    }
+    // The last start that fits is still accepted.
+    expect(planCustomGame({ ...body, start: "2026-11-08", months: 1 }, availability).end).toBe("2026-12-07");
+  });
 });
 
 describe("planPresetGame", () => {

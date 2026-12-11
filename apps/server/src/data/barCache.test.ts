@@ -182,6 +182,147 @@ describe("partial fetches", () => {
     expect(binance.calls).toEqual([{ symbol: "BTCUSDT", from: "2020-02-17", to: "2020-03-27" }]);
     expect(yahoo.calls.map((call) => call.symbol)).toEqual(["MC.PA", "AAPL"]);
   });
+
+  it("fetches from the day after the last covered day when a range begins after everything it holds: no hole is left behind", async () => {
+    const { cache, yahoo, db } = setup();
+    yahoo.source["MC.PA"] = weekdayBars("2019-01-01", "2020-12-31", 100);
+    await cache.getDailyBars("MC.PA", "2019-01-01", "2019-03-31");
+    yahoo.calls.length = 0;
+
+    // Fetched as asked, June 2020 would sit fourteen months after the rest, and nothing would tell
+    // those months from fourteen months of closed market.
+    expect(cache.missingRanges("MC.PA", "2020-06-01", "2020-06-30")).toEqual([{ from: "2019-04-01", to: "2020-06-30" }]);
+    const june = await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30");
+
+    expect(yahoo.calls).toEqual([{ symbol: "MC.PA", from: "2019-04-01", to: "2020-06-30" }]);
+    // What was asked for is what is returned.
+    expect(june[0]?.date).toBe("2020-06-01");
+    expect(june.at(-1)?.date).toBe("2020-06-30");
+    expect(june).toHaveLength(22);
+    // The stored bars run from the first to the last without a gap longer than a weekend.
+    const dates = db
+      .prepare("SELECT date FROM bars_daily WHERE instrument_id = 'MC.PA' ORDER BY date")
+      .all()
+      .map((row) => String(row.date));
+    expect(dates[0]).toBe("2019-01-01");
+    expect(dates.at(-1)).toBe("2020-06-30");
+    for (let index = 1; index < dates.length; index++) expect(Date.parse(dates[index] as string) - Date.parse(dates[index - 1] as string)).toBeLessThanOrEqual(3 * 86_400_000);
+    // And what lies in between is served without a call.
+    yahoo.calls.length = 0;
+    expect(await cache.getDailyBars("MC.PA", "2019-10-01", "2019-10-31")).toHaveLength(23);
+    expect(cache.missingRanges("MC.PA", "2019-01-01", "2020-06-30")).toEqual([]);
+    expect(yahoo.calls).toEqual([]);
+  });
+
+  it("fetches up to the day before the first covered day when a range ends before everything it holds: playing backwards leaves no hole either", async () => {
+    const { cache, yahoo, db } = setup();
+    yahoo.source["MC.PA"] = weekdayBars("2018-01-01", "2020-12-31", 100);
+    await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30");
+    yahoo.calls.length = 0;
+
+    // Fetched as asked, the first quarter of 2019 would sit fourteen months before the rest.
+    expect(cache.missingRanges("MC.PA", "2019-01-01", "2019-03-31")).toEqual([{ from: "2019-01-01", to: "2020-05-31" }]);
+    const quarter = await cache.getDailyBars("MC.PA", "2019-01-01", "2019-03-31");
+
+    expect(yahoo.calls).toEqual([{ symbol: "MC.PA", from: "2019-01-01", to: "2020-05-31" }]);
+    // What was asked for is what is returned.
+    expect(quarter[0]?.date).toBe("2019-01-01");
+    expect(quarter.at(-1)?.date).toBe("2019-03-29");
+    expect(quarter).toHaveLength(64);
+    // The stored bars run from the first to the last without a gap longer than a weekend.
+    const dates = db
+      .prepare("SELECT date FROM bars_daily WHERE instrument_id = 'MC.PA' ORDER BY date")
+      .all()
+      .map((row) => String(row.date));
+    expect(dates[0]).toBe("2019-01-01");
+    expect(dates.at(-1)).toBe("2020-06-30");
+    for (let index = 1; index < dates.length; index++) expect(Date.parse(dates[index] as string) - Date.parse(dates[index - 1] as string)).toBeLessThanOrEqual(3 * 86_400_000);
+    // And what lies in between is served without a call.
+    yahoo.calls.length = 0;
+    expect(await cache.getDailyBars("MC.PA", "2019-10-01", "2019-10-31")).toHaveLength(23);
+    expect(cache.missingRanges("MC.PA", "2019-01-01", "2020-06-30")).toEqual([]);
+    expect(yahoo.calls).toEqual([]);
+  });
+
+  it("keeps the coverage in one piece whichever way the requests come: later, earlier, then in between", async () => {
+    const { cache, yahoo, db } = setup();
+    yahoo.source["MC.PA"] = weekdayBars("2015-01-01", "2020-12-31", 100);
+
+    await cache.getDailyBars("MC.PA", "2018-06-01", "2018-06-29");
+    await cache.getDailyBars("MC.PA", "2020-03-02", "2020-03-31");
+    await cache.getDailyBars("MC.PA", "2016-03-01", "2016-03-31");
+    await cache.getDailyBars("MC.PA", "2019-01-01", "2019-01-31");
+
+    expect(yahoo.calls).toEqual([
+      { symbol: "MC.PA", from: "2018-06-01", to: "2018-06-29" },
+      { symbol: "MC.PA", from: "2018-06-30", to: "2020-03-31" },
+      { symbol: "MC.PA", from: "2016-03-01", to: "2018-05-31" },
+    ]);
+    // One stretch of covered days, from the earliest day asked for to the latest.
+    const covered = db.prepare("SELECT from_date, to_date FROM fetch_log WHERE ok = 1 ORDER BY from_date").all();
+    expect(covered).toEqual([
+      { from_date: "2016-03-01", to_date: "2018-05-31" },
+      { from_date: "2018-06-01", to_date: "2018-06-29" },
+      { from_date: "2018-06-30", to_date: "2020-03-31" },
+    ]);
+    expect(cache.missingRanges("MC.PA", "2016-03-01", "2020-03-31")).toEqual([]);
+  });
+
+  it("stretches a range that lies before the listing like any other: the days before the first bar are known to hold nothing", async () => {
+    const { cache, yahoo } = setup();
+    // Listed on 2019-07-01. The cache holds June 2020.
+    yahoo.source["MC.PA"] = weekdayBars("2019-07-01", "2020-12-31", 100);
+    await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30");
+    yahoo.calls.length = 0;
+
+    // Stretched to the first covered day, the request brings back the first year of the listing.
+    expect(await cache.getDailyBars("MC.PA", "2016-01-01", "2016-12-31")).toEqual([]);
+
+    expect(yahoo.calls).toEqual([{ symbol: "MC.PA", from: "2016-01-01", to: "2020-05-31" }]);
+    expect((await cache.getDailyBars("MC.PA", "2019-06-01", "2019-07-31")).at(0)?.date).toBe("2019-07-01");
+    // An earlier range still: three empty years that end before the first stored bar are believed.
+    expect(await cache.getDailyBars("MC.PA", "2012-01-01", "2012-12-31")).toEqual([]);
+    expect(yahoo.calls.at(-1)).toEqual({ symbol: "MC.PA", from: "2012-01-01", to: "2015-12-31" });
+    expect(cache.missingRanges("MC.PA", "2012-01-01", "2020-06-30")).toEqual([]);
+    expect(yahoo.calls).toHaveLength(2);
+  });
+
+  it("asks for a range as it is when it touches or overlaps what the cache holds, and when the cache holds nothing", async () => {
+    const { cache, yahoo } = setup();
+    yahoo.source["MC.PA"] = weekdayBars("2019-01-01", "2020-12-31", 100);
+
+    // Nothing held yet: a first range is fetched as asked.
+    await cache.getDailyBars("MC.PA", "2019-06-03", "2019-06-28");
+    // The next day: adjacent. A range that overlaps: only what is missing.
+    await cache.getDailyBars("MC.PA", "2019-06-29", "2019-07-31");
+    await cache.getDailyBars("MC.PA", "2019-07-15", "2019-08-30");
+    // The day before: adjacent on the other side. A range that overlaps the start: only what is missing.
+    await cache.getDailyBars("MC.PA", "2019-05-01", "2019-06-02");
+    await cache.getDailyBars("MC.PA", "2019-04-01", "2019-05-15");
+
+    expect(yahoo.calls).toEqual([
+      { symbol: "MC.PA", from: "2019-06-03", to: "2019-06-28" },
+      { symbol: "MC.PA", from: "2019-06-29", to: "2019-07-31" },
+      { symbol: "MC.PA", from: "2019-08-01", to: "2019-08-30" },
+      { symbol: "MC.PA", from: "2019-05-01", to: "2019-06-02" },
+      { symbol: "MC.PA", from: "2019-04-01", to: "2019-04-30" },
+    ]);
+  });
+
+  it("does not let a fetch that failed count as coverage", async () => {
+    const { cache, yahoo } = setup();
+    yahoo.source["MC.PA"] = weekdayBars("2019-01-01", "2020-12-31", 100);
+    await cache.getDailyBars("MC.PA", "2019-01-01", "2019-03-29");
+    yahoo.failWith(new Error("offline"));
+    await expect(cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30")).rejects.toThrow("offline");
+    yahoo.failWith(undefined);
+    yahoo.calls.length = 0;
+
+    await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30");
+
+    // Still from the day after the last day that was really fetched.
+    expect(yahoo.calls).toEqual([{ symbol: "MC.PA", from: "2019-03-30", to: "2020-06-30" }]);
+  });
 });
 
 describe("the day in progress", () => {
@@ -405,6 +546,32 @@ describe("answers that cannot be the truth", () => {
 
     expect(await cache.getDailyBars("AAPL", "2015-01-01", "2019-12-31")).toEqual(sinceListing);
     expect(cache.missingRanges("AAPL", "2015-01-01", "2019-12-31")).toEqual([]);
+  });
+
+  it("measures sparseness from the start of the range when the cache holds an earlier bar: an answer cut at its start is refused", async () => {
+    const { cache, yahoo, db, count } = setup();
+    const history = weekdayBars("2019-01-01", "2020-12-31", 100);
+    yahoo.source["MC.PA"] = history;
+    await cache.getDailyBars("MC.PA", "2019-01-01", "2019-03-29");
+    const stored = count("bars_daily");
+
+    // June 2020 is asked for from the day after the last covered day. The payload only holds its last
+    // two months: counted from its first bar it looks complete, and thirteen months would be taken
+    // for closed days.
+    yahoo.source["MC.PA"] = history.filter((bar) => bar.date >= "2020-05-01");
+    const error = await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30").catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(IncompleteAnswerError);
+    expect(error).toMatchObject({ instrumentId: "MC.PA", range: { from: "2019-03-30", to: "2020-06-30" }, reason: "sparse" });
+    expect((error as Error).message).toContain("43 bars from 2019-03-30");
+    expect(count("bars_daily")).toBe(stored);
+    expect(db.prepare("SELECT ok FROM fetch_log ORDER BY id").all()).toEqual([{ ok: 1 }, { ok: 0 }]);
+    expect(cache.missingRanges("MC.PA", "2020-06-01", "2020-06-30")).toEqual([{ from: "2019-03-30", to: "2020-06-30" }]);
+
+    // The whole stretch comes back at the next attempt.
+    yahoo.source["MC.PA"] = history;
+    expect(await cache.getDailyBars("MC.PA", "2020-06-01", "2020-06-30")).toHaveLength(22);
+    expect(cache.missingRanges("MC.PA", "2019-01-01", "2020-06-30")).toEqual([]);
   });
 
   it("only judges a stock once 30 bars are expected: 44 calendar days", async () => {

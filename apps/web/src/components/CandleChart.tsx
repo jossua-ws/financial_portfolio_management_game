@@ -24,7 +24,7 @@ import type { Bar, Fill, Order } from "@portfolio-game/engine";
 import type { InstrumentView } from "@portfolio-game/protocol";
 import { readChartPalette } from "../lib/chartPalette.ts";
 import { formatDay, formatNumber, formatPct, formatPrice, formatQty, priceDigits } from "../lib/format.ts";
-import { fillKindLabel, orderKindLabel } from "../lib/labels.ts";
+import { ADJUSTED_PRICES_HELP, fillKindLabel, hasAdjustedPrices, orderKindLabel } from "../lib/labels.ts";
 import { Delta, cx } from "./ui.tsx";
 
 interface Point {
@@ -72,12 +72,17 @@ const HELP_KEY = "portfolio-game.candle-help";
 
 const HELP_TOGGLE = "-my-3 inline-flex min-h-11 items-center rounded-sm text-xs text-accent-soft underline desk:my-0 desk:min-h-0";
 
-/** The explanation of candles is shown until the player says "Compris", and stays hidden afterwards. */
-function readHelpShown(): boolean {
+/**
+ * The explanation of candles is shown until the player says "Compris", and stays hidden afterwards.
+ * `null` until the player has chosen: shown then, except in a low window where it would cover the
+ * candles it explains (there it waits behind its link).
+ */
+function readHelpShown(): boolean | null {
   try {
-    return window.localStorage.getItem(HELP_KEY) !== "0";
+    const stored = window.localStorage.getItem(HELP_KEY);
+    return stored === null ? null : stored !== "0";
   } catch {
-    return true;
+    return null;
   }
 }
 
@@ -145,6 +150,18 @@ export function CandleChart({ instrument, days, bars, fills, orders, fill = fals
   const currency = instrument.quoteCcy;
   const lastPoint = points.at(-1) ?? null;
   const digits = priceDigits(lastPoint?.bar.c ?? 1);
+  // The prices of a share are adjusted for the splits that came later; a cryptocurrency has none.
+  const adjusted = hasAdjustedPrices(instrument.assetClass);
+  // The link that opens the explanation says that it also answers "why is this price so low?", from
+  // 1280px: under it the link shares its line with the period buttons and must not push them down.
+  const helpLabel = adjusted ? (
+    <>
+      <span className="xl:hidden">Comment lire ce graphique ?</span>
+      <span className="hidden xl:inline">Comment lire ce graphique et ses cours ?</span>
+    </>
+  ) : (
+    "Comment lire ce graphique ?"
+  );
 
   // The chart is created once; data, markers and level lines are pushed to it by the effects below.
   useEffect(() => {
@@ -403,21 +420,39 @@ export function CandleChart({ instrument, days, bars, fills, orders, fill = fals
 
   return (
     <div className={className}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        {helpShown ? (
-          <p id={helpId} className="max-w-[72ch] text-xs text-ink-2">
+      <div className="relative mb-2 flex flex-none flex-wrap items-center justify-between gap-2">
+        {helpShown !== false ? (
+          // In a low window the explanation opens over the top of the chart instead of taking its
+          // height, and only once asked for.
+          <p
+            id={helpId}
+            className={cx(
+              "max-w-[72ch] text-xs text-ink-2",
+              fill ? "short:absolute short:left-0 short:top-full short:z-20 short:mt-1 short:rounded-control short:border short:border-line short:bg-raised short:px-3 short:py-2 short:text-ink short:shadow-float" : null,
+              fill && helpShown === null ? "short:hidden" : null,
+            )}
+          >
             Chaque bougie est une journée : verte si le cours a fini plus haut qu'à l'ouverture, rouge s'il a fini plus bas. Le trait
             fin va du plus bas au plus haut. Touche ou survole une bougie pour lire sa journée (au clavier : flèches gauche et droite).{" "}
+            {/* A share price from years ago can look absurdly low: said here, where the price is read, and not only in the footer. */}
+            {adjusted ? `${ADJUSTED_PRICES_HELP} ` : null}
             <button type="button" onClick={() => showHelp(false)} className={HELP_TOGGLE}>
               Compris, masquer
             </button>
           </p>
         ) : (
           <button type="button" id={helpId} onClick={() => showHelp(true)} className={HELP_TOGGLE}>
-            Comment lire ce graphique ?
+            {helpLabel}
           </button>
         )}
-        <div className="flex overflow-hidden rounded-control border border-line" role="group" aria-label="Période affichée">
+        {fill && helpShown === null ? (
+          <span className="hidden short:block">
+            <button type="button" onClick={() => showHelp(true)} className={HELP_TOGGLE}>
+              {helpLabel}
+            </button>
+          </span>
+        ) : null}
+        <div className="flex overflow-hidden rounded-control border border-line short:ml-auto" role="group" aria-label="Période affichée">
           {RANGES.map((option) => (
             <button
               key={option.id}
@@ -440,7 +475,9 @@ export function CandleChart({ instrument, days, bars, fills, orders, fill = fals
         </div>
       </div>
 
-      <div className={fill ? "relative pin:min-h-[160px] pin:flex-1" : "relative"}>
+      {/* Where the layout decides the height, the candles take what is left, and never less than 7rem:
+          under that the curve of the portfolio gives up its own room first (see the game screen). */}
+      <div className={fill ? "relative pin:min-h-[7rem] pin:flex-1" : "relative"}>
         <div
           ref={containerRef}
           tabIndex={0}
@@ -512,7 +549,8 @@ export function CandleChart({ instrument, days, bars, fills, orders, fill = fals
       </div>
 
       {lastPoint ? (
-        <p className="num mt-2 text-xs text-ink-2">
+        // In a low window the candles need this line's room, and the tooltip of the last candle says the same.
+        <p className={cx("num mt-2 flex-none text-xs text-ink-2", fill ? "short:hidden" : null)}>
           Dernière séance, {formatDay(lastPoint.iso, "short")} : ouverture {formatPrice(lastPoint.bar.o, currency)}, plus haut{" "}
           {formatPrice(lastPoint.bar.h, currency)}, plus bas {formatPrice(lastPoint.bar.l, currency)}, clôture{" "}
           <span className="font-semibold text-ink">{formatPrice(lastPoint.bar.c, currency)}</span>.

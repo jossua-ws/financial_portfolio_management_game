@@ -259,6 +259,8 @@ describe("creating a game", () => {
       totalDays: 26,
       equityEur: 2_500,
       returnPct: 0,
+      opponent: "none",
+      opponentReturnPct: null,
       createdAt: NOW,
       finishedAt: null,
     };
@@ -459,6 +461,8 @@ describe("listing games and reading results", () => {
         totalDays: 5,
         equityEur: 800,
         returnPct: 0,
+        opponent: "none",
+        opponentReturnPct: null,
         createdAt: NOW,
         finishedAt: NOW,
       },
@@ -473,6 +477,12 @@ describe("listing games and reading results", () => {
       },
       equityByDay: [800],
       fills: [],
+      // Nothing was played: nothing held, nothing ordered, nothing noticed, and a benchmark that has not moved either.
+      finalPositions: [],
+      orders: [],
+      benchmark: { totalReturnPct: 0, maxDrawdownPct: 0, equityByDay: [800] },
+      opponent: null,
+      findings: [],
     };
     const { payoutEur, instruments, days, startIndex, ...rest } = response.body as SessionResultResponse;
     expect(rest).toEqual(expected);

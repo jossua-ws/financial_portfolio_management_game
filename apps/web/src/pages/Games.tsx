@@ -3,15 +3,16 @@
  * with its period, its assets, its stake, its result and its date, each leading to its result page.
  */
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation } from "react-router";
-import { CalendarDays, ChevronRight, CircleCheck, Play, Trash2 } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { Bot, CalendarDays, ChevronRight, CircleCheck, Play, Trash2, UserRound } from "lucide-react";
 import type { SessionSummary } from "@portfolio-game/protocol";
 import { useTitle } from "../components/AppShell.tsx";
 import { DiscardDialog } from "../components/DiscardDialog.tsx";
 import { Button, ButtonLink, Delta, EmptyState, ErrorState, ICON, Loading, Skeleton } from "../components/ui.tsx";
 import { useEnv, usePaths, useResource, useWallet } from "../lib/env.tsx";
 import { formatDay, formatEur, formatPct, formatTimestamp } from "../lib/format.ts";
-import { GAME_KIND_LABELS } from "../lib/labels.ts";
+import { GAME_KIND_LABELS, botName } from "../lib/labels.ts";
+import { outcomeOf, outcomeSentence } from "../lib/opponent.ts";
 
 /** What the game screen hands over after erasing a game: the amount that went back to the wallet. */
 export interface GamesLocationState {
@@ -31,7 +32,15 @@ export function GamesPage() {
   const loadSessions = useCallback(() => api.getSessions(), [api]);
   const sessions = useResource(loadSessions);
   const [discarding, setDiscarding] = useState<SessionSummary | null>(null);
+  const navigate = useNavigate();
   const [refunded, setRefunded] = useState<number | null>(() => (location.state as GamesLocationState | null)?.refundedEur ?? null);
+
+  // The message came with the navigation, and the browser keeps what came with a history entry:
+  // once read, it is taken off the entry, so that a reload does not announce the erasure again.
+  const handedOver = (location.state as GamesLocationState | null)?.refundedEur !== undefined;
+  useEffect(() => {
+    if (handedOver) void navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+  }, [handedOver, navigate, location.pathname, location.search]);
 
   const reloadWallet = wallet.reload;
   useEffect(() => reloadWallet(), [reloadWallet]);
@@ -202,6 +211,41 @@ function GameFacts({ game }: { game: SessionSummary }) {
         {period(game)}
       </span>
       <span className="mt-0.5 block text-xs text-ink-2">{game.instruments.map((instrument) => instrument.name).join(", ")}</span>
+      <OpponentLine game={game} />
+    </span>
+  );
+}
+
+/** Who the game is played against and, once it is finished, who won and by how much. */
+function OpponentLine({ game }: { game: SessionSummary }) {
+  const outcome = outcomeOf(game);
+  if (outcome.kind === "alone") {
+    return (
+      <span className="mt-1 flex items-center gap-1.5 text-xs text-ink-2">
+        <UserRound {...ICON} size={14} className="flex-none" />
+        Sans adversaire
+      </span>
+    );
+  }
+  if (outcome.kind === "versus") {
+    return (
+      <span className="mt-1 flex items-center gap-1.5 text-xs text-ink-2">
+        <Bot {...ICON} size={14} className="flex-none" />
+        Contre le {botName(outcome.profile)}
+      </span>
+    );
+  }
+  return (
+    <span className="num mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink">
+      <Bot {...ICON} size={14} className="flex-none text-ink-2" />
+      <span className="font-medium">{outcomeSentence(outcome)}.</span>
+      {/* A sentence of its own: when the line breaks, it breaks between the two. */}
+      <span className="inline-flex items-center gap-x-1.5 text-ink-2">
+        Il termine à
+        <Delta value={outcome.opponentReturnPct} digits={1} className="text-xs">
+          {formatPct(outcome.opponentReturnPct)}
+        </Delta>
+      </span>
     </span>
   );
 }

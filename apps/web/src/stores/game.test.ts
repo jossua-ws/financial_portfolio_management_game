@@ -3,14 +3,15 @@
  * reducer behind the protocol's own schemas), with fake timers.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeBackend } from "../dev/fakeBackend.ts";
-import { checkTicket, EMPTY_DRAFT, ticketContext } from "../lib/orders.ts";
+import { FakeBackend, SAMPLE_GAME_IDS } from "../dev/fakeBackend.ts";
+import { SAMPLE_DEMOS } from "../dev/sampleMarket.ts";
+import { cashHint, cashOutlook, checkTicket, EMPTY_DRAFT, fieldErrorShown, replacedProtections, ticketContext } from "../lib/orders.ts";
 import { applyTick } from "../lib/sessionView.ts";
 import type { SocketFactory, SocketLike } from "../lib/socket.ts";
 import type { Fill, Order } from "@portfolio-game/engine";
 import type { InstrumentView } from "@portfolio-game/protocol";
 import { hasCode } from "../lib/api.ts";
-import { fillSentence, orderKindLabel, saleResult, unitsLabel } from "../lib/labels.ts";
+import { fillSentence, orderKindLabel, pauseReasonText, saleResult, unitsLabel } from "../lib/labels.ts";
 import {
   cancelOrder,
   discardGame,
@@ -18,14 +19,20 @@ import {
   openGame,
   pause,
   placeOrder,
+  placeReplacing,
   play,
   resetGameForTests,
   selectInstrument,
+  setGamePreferences,
   setSpeed,
+  setTicketDirty,
   startProtecting,
   stepOneDay,
   useGame,
 } from "./game.ts";
+
+/** The seeded game in progress, played against the balanced bot. */
+const ACTIVE = SAMPLE_GAME_IDS.active;
 
 interface Traffic {
   /** Messages sent by the client, in order. */
@@ -68,7 +75,7 @@ function recording(backend: FakeBackend): { factory: SocketFactory; traffic: Tra
   return { factory, traffic };
 }
 
-async function connect(backend: FakeBackend, sessionId = "demo"): Promise<Traffic> {
+async function connect(backend: FakeBackend, sessionId: string = ACTIVE): Promise<Traffic> {
   const { factory, traffic } = recording(backend);
   openGame(sessionId, factory);
   await vi.advanceTimersByTimeAsync(backend.latencyMs * 2 + 100);
@@ -105,13 +112,14 @@ afterEach(() => {
   resetGameForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("connection", () => {
   it("says hello and shows the snapshot", async () => {
     const traffic = await connect(new FakeBackend("joueur", 20));
     const state = useGame.getState();
-    expect(traffic.sent).toEqual([{ t: "hello", sessionId: "demo" }]);
+    expect(traffic.sent).toEqual([{ t: "hello", sessionId: ACTIVE }]);
     expect(state.synced).toBe(true);
     expect(state.view?.title).toContain("2020");
     expect(state.selectedId).toBe(state.view?.instruments[0]?.id);
@@ -202,14 +210,229 @@ describe("clock", () => {
     const newFills = state.view?.fills.slice(fillsBefore) ?? [];
     expect(newFills.length).toBeGreaterThan(0);
     expect(newFills.at(-1)?.trigger).not.toBe("market");
+    // The pause names the order that executed, and the chart shows the asset it happened on.
+    const executed = newFills.filter((fill) => fill.day === state.view?.day && fill.trigger !== "market");
+    const first = executed[0];
+    if (!first) throw new Error("the clock stopped without an execution");
+    const name = state.view?.instruments.find((instrument) => instrument.id === first.instrumentId)?.name ?? "";
+    expect(state.pauseReason?.instrumentId).toBe(first.instrumentId);
+    expect(state.pauseReason?.text).toContain(name);
+    expect(state.pauseReason?.text).toMatch(/ton stop-loss sur .+ s'est déclenché|ton achat à prix limite sur .+ s'est exécuté|ton objectif de gain sur .+ est atteint/);
+    expect(state.selectedId).toBe(first.instrumentId);
     // The player starts the clock again: the notice goes away.
     play();
     expect(useGame.getState().autoPaused).toBe(false);
+    expect(useGame.getState().pauseReason).toBeNull();
+    pause();
+  });
+
+  it("leaves the asset on screen alone when it pauses while an order is being typed", async () => {
+    await connect(new FakeBackend("joueur", 5));
+    // The player is filling the ticket of Bitcoin: nothing waits on it, the stop-loss is on LVMH and the limit buy on Apple.
+    selectInstrument("BTCUSDT");
+    setTicketDirty(true);
+    setSpeed(5);
+    play();
+    await vi.advanceTimersByTimeAsync(240 * 120);
+    const state = useGame.getState();
+    expect(state.autoPaused).toBe(true);
+    // The pause still says where it happened, and the ticket keeps its asset and what was typed in it.
+    expect(state.pauseReason?.instrumentId).not.toBe("BTCUSDT");
+    expect(state.selectedId).toBe("BTCUSDT");
+  });
+
+  it("words the pause from the orders that executed", () => {
+    const nameOf = (id: string): string => ({ AAPL: "Apple", BTCUSDT: "Bitcoin", "MC.PA": "LVMH" })[id] ?? id;
+    const stop = { side: "sell", trigger: "stop", instrumentId: "AAPL" } as const;
+    const target = { side: "sell", trigger: "limit", instrumentId: "BTCUSDT" } as const;
+    const buy = { side: "buy", trigger: "limit", instrumentId: "MC.PA" } as const;
+    expect(pauseReasonText([stop], nameOf)).toBe("ton stop-loss sur Apple s'est déclenché");
+    expect(pauseReasonText([target], nameOf)).toBe("ton objectif de gain sur Bitcoin est atteint");
+    expect(pauseReasonText([buy], nameOf)).toBe("ton achat à prix limite sur LVMH s'est exécuté");
+    expect(pauseReasonText([stop, target], nameOf)).toBe("ton stop-loss sur Apple s'est déclenché et ton objectif de gain sur Bitcoin est atteint");
+    expect(pauseReasonText([stop, target, buy], nameOf)).toBe("3 de tes ordres en attente se sont exécutés (Apple, Bitcoin, LVMH)");
+  });
+});
+
+describe("settings", () => {
+  it("starts a game at the default speed, until the player sets one", async () => {
+    setGamePreferences({ defaultSpeed: 5, pauseOnFill: true });
+    await connect(new FakeBackend("joueur", 20));
+    expect(useGame.getState().speed).toBe(5);
+    // The settings change while the game is open: nobody chose a speed for it, so it follows.
+    setGamePreferences({ defaultSpeed: 2, pauseOnFill: true });
+    expect(useGame.getState().speed).toBe(2);
+    // Once the player has set the speed of this game, the default no longer applies to it.
+    setSpeed(1);
+    setGamePreferences({ defaultSpeed: 5, pauseOnFill: true });
+    expect(useGame.getState().speed).toBe(1);
+  });
+
+  it("takes the settings when they arrive after the game", async () => {
+    await connect(new FakeBackend("joueur", 20));
+    expect(useGame.getState().speed).toBe(1);
+    setGamePreferences({ defaultSpeed: 2, pauseOnFill: true });
+    expect(useGame.getState().speed).toBe(2);
+  });
+
+  it("remembers the speed chosen in a game across a reload, and not for another game", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) } });
+    const backend = new FakeBackend("joueur", 20);
+    await connect(backend);
+    setSpeed(5);
+    pause();
+
+    // A reload: an empty store, the same game. The settings say ×2, the player had said ×5.
+    resetGameForTests();
+    setGamePreferences({ defaultSpeed: 2, pauseOnFill: true });
+    await connect(backend);
+    expect(useGame.getState().speed).toBe(5);
+    setGamePreferences({ defaultSpeed: 1, pauseOnFill: true });
+    expect(useGame.getState().speed).toBe(5);
+
+    // Another game starts at the speed of the settings.
+    resetGameForTests();
+    setGamePreferences({ defaultSpeed: 2, pauseOnFill: true });
+    await connect(backend, SAMPLE_GAME_IDS.finished);
+    expect(useGame.getState().speed).toBe(2);
+
+    // What an earlier version stored (a bare number) is ignored.
+    storage.set("portfolio-game.speed", "5");
+    resetGameForTests();
+    await connect(backend);
+    expect(useGame.getState().speed).toBe(1);
+  });
+
+  it("lets the clock run through an execution when the settings say not to pause", async () => {
+    // The same game as "pauses by itself": a stop-loss and a limit buy wait for their price.
+    setGamePreferences({ defaultSpeed: 5, pauseOnFill: false });
+    await connect(new FakeBackend("joueur", 5));
+    const fillsBefore = useGame.getState().view?.fills.length ?? 0;
+    play();
+    await vi.advanceTimersByTimeAsync(240 * 60);
+    const state = useGame.getState();
+    const newFills = state.view?.fills.slice(fillsBefore) ?? [];
+    expect(newFills.some((fill) => fill.trigger !== "market")).toBe(true);
+    expect(state.autoPaused).toBe(false);
+    expect(state.playing).toBe(true);
     pause();
   });
 });
 
+describe("a game against a bot", () => {
+  it("draws the opponent's curve day by day, in step with the player's", async () => {
+    await connect(new FakeBackend("joueur", 20));
+    const before = useGame.getState().view;
+    expect(before?.bot).toEqual({ profile: "balanced" });
+    expect(before?.opponentEquityByDay).toHaveLength(before?.equityByDay.length ?? -1);
+    stepOneDay();
+    await vi.advanceTimersByTimeAsync(100);
+    stepOneDay();
+    await vi.advanceTimersByTimeAsync(100);
+    const after = useGame.getState().view;
+    expect(after?.equityByDay).toHaveLength((before?.equityByDay.length ?? 0) + 2);
+    expect(after?.opponentEquityByDay).toHaveLength(after?.equityByDay.length ?? -1);
+    // Nothing else of the bot reaches the screen.
+    expect(after?.cards).toBeNull();
+  });
+
+  it("keeps the two curves in step through a reconnection", async () => {
+    const backend = new FakeBackend("joueur", 50);
+    await connect(backend);
+    stepOneDay();
+    backend.dropConnections(1000);
+    await vi.advanceTimersByTimeAsync(6000);
+    const view = useGame.getState().view;
+    expect(useGame.getState().synced).toBe(true);
+    expect(view?.opponentEquityByDay).toHaveLength(view?.equityByDay.length ?? -1);
+  });
+});
+
+describe("a demonstration", () => {
+  it("stops the clock on each decision of the bot worth reading, and keeps its cards", async () => {
+    const backend = new FakeBackend("joueur", 5);
+    const demo = SAMPLE_DEMOS[0];
+    if (!demo) throw new Error("no demo");
+    const created = await settled(backend.api.createSession({ kind: "demo", demoId: demo.id, profile: "balanced" }));
+    await connect(backend, created.sessionId);
+    const first = useGame.getState().view;
+    expect(first?.kind).toBe("demo");
+    const cardsAtStart = first?.cards?.length ?? 0;
+
+    setSpeed(5);
+    let stops = 0;
+    for (let round = 0; round < 3; round++) {
+      play();
+      await vi.advanceTimersByTimeAsync(240 * 100);
+      const state = useGame.getState();
+      if (state.view?.status !== "active") break;
+      // The clock stopped by itself, on a day that shows a major card.
+      expect(state.playing).toBe(false);
+      expect(state.view.cards?.some((card) => card.importance === "major" && card.day === state.view?.day)).toBe(true);
+      stops += 1;
+    }
+    expect(stops).toBeGreaterThanOrEqual(2);
+    const state = useGame.getState();
+    expect(state.view?.cards?.length).toBeGreaterThan(cardsAtStart);
+    // The bot's executions are not told as the player's: no "ton stop-loss", no automatic pause notice.
+    expect(state.feed).toEqual([]);
+    expect(state.autoPaused).toBe(false);
+  });
+
+  it("forgets, when the demonstration ends, the purchases the bot decided and never made", async () => {
+    const backend = new FakeBackend("joueur", 5);
+    const demo = SAMPLE_DEMOS[0];
+    if (!demo) throw new Error("no demo");
+    const created = await settled(backend.api.createSession({ kind: "demo", demoId: demo.id, profile: "prudent" }));
+    await connect(backend, created.sessionId);
+    // Decided on the eve of the first day, to be executed at the first open.
+    expect(useGame.getState().view?.cards?.some((card) => card.action === "buy")).toBe(true);
+    // The player asks for the summary before that open: the end of the demonstration cancels the orders.
+    void finishGame();
+    await vi.advanceTimersByTimeAsync(100);
+    const view = useGame.getState().view;
+    expect(view?.status).toBe("finished");
+    expect(view?.fills).toEqual([]);
+    expect(view?.account.positions).toEqual([]);
+    // The summary counts the cards on screen: none of them may tell a purchase that did not take place.
+    expect(view?.cards).toEqual([]);
+  });
+});
+
 describe("orders", () => {
+  it("warns when an objective is set under the purchase price", async () => {
+    await connect(new FakeBackend("joueur", 20));
+    const view = useGame.getState().view;
+    const position = view?.account.positions[0];
+    const instrument = view?.instruments.find((candidate) => candidate.id === position?.instrumentId);
+    if (!view || !position || !instrument) throw new Error("the sample game needs a position");
+    const held = ticketContext(view, instrument);
+    expect(held.avgPrice).toBe(position.avgPriceNative);
+    const lastClose = held.lastClose ?? 0;
+    // The same position, bought 20 % above today's price: it is losing money.
+    const context = { ...held, avgPrice: lastClose * 1.2 };
+    const price = (factor: number): string => String(Math.round(lastClose * factor * 100) / 100).replace(".", ",");
+    const draft = { ...EMPTY_DRAFT, side: "sell" as const, type: "limit" as const, sellAll: true };
+
+    // An objective between today's price and the purchase price: allowed (selling on a rebound is a choice), but said.
+    const under = checkTicket({ ...draft, limitPrice: price(1.1) }, context, view);
+    expect(under.request?.limitPrice).toBeCloseTo(lastClose * 1.1, 1);
+    expect(under.warnings).toHaveLength(1);
+    expect(under.warnings[0]).toContain("sous ton prix d'achat moyen");
+    expect(under.warnings[0]).toContain("à perte");
+
+    // Above the purchase price it is a gain: nothing to say.
+    expect(checkTicket({ ...draft, limitPrice: price(1.3) }, context, view).warnings).toEqual([]);
+    // Under today's price the sale is made at the market at once: that is what is said, and only that.
+    const passed = checkTicket({ ...draft, limitPrice: price(0.9) }, context, view).warnings;
+    expect(passed).toHaveLength(1);
+    expect(passed[0]).toContain("sous le dernier cours");
+    // A stop-loss under the purchase price is what a stop-loss is for: no such warning.
+    const stop = checkTicket({ ...draft, type: "stop" as const, stopPrice: price(0.9) }, context, view);
+    expect(stop.warnings.join(" ")).not.toContain("prix d'achat moyen");
+  });
+
   it("places, shows and cancels an order", async () => {
     await connect(new FakeBackend("joueur", 20));
     const before = useGame.getState().view?.account.openOrders.length ?? 0;
@@ -224,6 +447,95 @@ describe("orders", () => {
     await expect(cancelled).resolves.toEqual({ ok: true, replayed: false });
     expect(useGame.getState().view?.account.openOrders).toHaveLength(before);
     expect(useGame.getState().cancelling).toEqual([]);
+  });
+
+  it("replaces the stop-loss of a position instead of adding a second one, the new one first", async () => {
+    const backend = new FakeBackend("joueur", 20);
+    const traffic = await connect(backend);
+    const view = useGame.getState().view;
+    const instrument = view?.instruments.find((candidate) => candidate.id === "MC.PA");
+    if (!view || !instrument) throw new Error("no view");
+    // The seeded game holds LVMH with a stop-loss on the whole position.
+    const context = ticketContext(view, instrument);
+    const old = view.account.openOrders.find((order) => order.instrumentId === "MC.PA" && order.type === "stop");
+    if (!old || old.stopPrice === undefined) throw new Error("the sample game needs a stop-loss on LVMH");
+    expect(old.qty).toBeCloseTo(context.heldQty, 9);
+    const level = String(Math.round(old.stopPrice * 1.02 * 100) / 100).replace(".", ",");
+    const stopDraft = { ...EMPTY_DRAFT, side: "sell" as const, type: "stop" as const, stopPrice: level };
+
+    // Protecting the whole position again: the ticket says, before anything is sent, which stop it replaces.
+    const whole = checkTicket({ ...stopDraft, sellAll: true, qty: "1" }, context, view);
+    expect(whole.replaces.map((order) => order.id)).toEqual([old.id]);
+    expect(whole.replaceNotice?.replace(/\s/g, " ")).toBe(`Ce stop-loss remplace ton stop-loss actuel à ${old.stopPrice.toFixed(2).replace(".", ",")} €.`);
+    // A stop on a part only also takes its place, and the ticket says what the rest loses.
+    const half = checkTicket({ ...stopDraft, qty: String(context.heldQty / 2).replace(".", ",") }, context, view);
+    expect(half.replaces).toHaveLength(1);
+    expect(half.replaceNotice).toContain("Il ne porte que sur");
+    expect(half.replaceNotice).toContain("n'aura plus de stop-loss");
+    // An objective on the same shares is another protection: it replaces no stop-loss.
+    const target = checkTicket({ ...EMPTY_DRAFT, side: "sell", type: "limit", sellAll: true, qty: "1", limitPrice: String(Math.round((context.lastClose ?? 0) * 1.2)) }, context, view);
+    expect(target.replaces).toEqual([]);
+    expect(target.replaceNotice).toBeNull();
+    // Stops on distinct parts of a position are left alone.
+    expect(replacedProtections([{ ...old, qty: context.heldQty / 2 }], { ...old, qty: context.heldQty / 2 }, context.heldQty)).toEqual([]);
+
+    if (!whole.request) throw new Error("the ticket should be valid");
+    const sentBefore = traffic.sent.length;
+    const replaced = placeReplacing(whole.request, whole.replaces.map((order) => order.id));
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(replaced).resolves.toEqual({ placed: { ok: true, replayed: false }, kept: [] });
+    // The new order went first, and the old one was cancelled only after it was confirmed.
+    expect(traffic.sent.slice(sentBefore).map((message) => message.t)).toEqual(["place", "cancel"]);
+    const stops = (useGame.getState().view?.account.openOrders ?? []).filter((order) => order.instrumentId === "MC.PA" && order.type === "stop");
+    expect(stops).toHaveLength(1);
+    expect(stops[0]?.id).not.toBe(old.id);
+    expect(stops[0]?.stopPrice).toBeCloseTo(old.stopPrice * 1.02, 1);
+  });
+
+  it("keeps the old stop-loss when the new one is not placed", async () => {
+    const backend = new FakeBackend("joueur", 20);
+    await connect(backend);
+    const old = useGame.getState().view?.account.openOrders.find((order) => order.instrumentId === "MC.PA" && order.type === "stop");
+    if (!old) throw new Error("the sample game needs a stop-loss on LVMH");
+    // Refused by the engine (more than is held): nothing is cancelled.
+    const refused = placeReplacing({ instrumentId: "MC.PA", side: "sell", type: "stop", qty: 1_000_000, stopPrice: 100 }, [old.id]);
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(refused).resolves.toEqual({ placed: { ok: false, reason: "exceeds_position" }, kept: [old.id] });
+    // The link is down: nothing is sent, nothing is cancelled.
+    backend.dropConnections(3000);
+    await expect(placeReplacing({ instrumentId: "MC.PA", side: "sell", type: "stop", qty: 1, stopPrice: 100 }, [old.id])).resolves.toEqual({
+      placed: { ok: false, reason: "offline" },
+      kept: [old.id],
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(useGame.getState().view?.account.openOrders.some((order) => order.id === old.id)).toBe(true);
+  });
+
+  it("does not report an empty field before the ticket is sent", () => {
+    // After an order sent with the Enter key the ticket is empty and the cursor still in the amount:
+    // leaving that field must not turn it red.
+    expect(fieldErrorShown("", { submitted: false, touched: true })).toBe(false);
+    expect(fieldErrorShown("  ", { submitted: false, touched: true })).toBe(false);
+    // A field filled and left is checked at once; any field is, after an attempt to send.
+    expect(fieldErrorShown("abc", { submitted: false, touched: true })).toBe(true);
+    expect(fieldErrorShown("abc", { submitted: false, touched: false })).toBe(false);
+    expect(fieldErrorShown("", { submitted: true, touched: false })).toBe(true);
+  });
+
+  it("says what the pending buys will take of the cash", async () => {
+    await connect(new FakeBackend("joueur", 20));
+    const view = useGame.getState().view;
+    if (!view) throw new Error("no view");
+    // The seeded game holds a pending limit buy of 800 €.
+    const outlook = cashOutlook(view);
+    expect(outlook.pendingEur).toBe(800);
+    expect(outlook.freeEur).toBeCloseTo(view.account.cashEur - 800, 6);
+    const hint = cashHint(outlook).replace(/\s/g, " ");
+    expect(hint).toContain("Tes achats en attente en prendront environ 800,00 €");
+    expect(hint).toContain("pour un nouvel achat");
+    // Without a pending buy the line is the plain one; with more pending than cash, it says so.
+    expect(cashHint({ cashEur: 5000, pendingEur: 0, freeEur: 5000 }).replace(/\s/g, " ")).toBe("Liquidités disponibles (ton argent non investi) : 5 000,00 €");
+    expect(cashHint({ cashEur: 500, pendingEur: 800, freeEur: 0 })).toContain("en prendront déjà la totalité");
   });
 
   it("hands back the engine's reason when an order is refused", async () => {
@@ -315,7 +627,8 @@ describe("what a beginner reads", () => {
     const sentence = fillSentence(sell, apple, order);
     expect(sentence).toContain("sous ton seuil de 76,00 $");
     expect(sentence).toContain("car le cours a ouvert plus bas");
-    expect(sentence).toContain("frais compris");
+    // The result is the one after every fee, and the sentence says which fees.
+    expect(sentence).toMatch(/Résultat : perte de 32,49\s€, frais d'achat et de vente compris\./);
     // At the threshold itself there is nothing to explain.
     expect(fillSentence({ ...sell, price: 76 }, apple, order)).not.toContain("sous ton seuil");
   });
@@ -464,7 +777,7 @@ describe("stopping and erasing a game", () => {
     expect(before.committedEur).toBe(10_000);
     play();
 
-    const outcome = await settled(discardGame(backend.api, "demo"));
+    const outcome = await settled(discardGame(backend.api, ACTIVE));
     if (!outcome.ok) throw new Error("the game was not erased");
     expect(outcome.refundedEur).toBe(10_000);
     expect(outcome.wallet.balanceEur).toBeCloseTo(before.balanceEur + 10_000, 6);
@@ -483,7 +796,7 @@ describe("stopping and erasing a game", () => {
     expect(useGame.getState().unknown).toBe(false);
 
     const sessions = await settled(backend.api.getSessions());
-    expect(sessions.sessions.some((game) => game.sessionId === "demo")).toBe(false);
+    expect(sessions.sessions.some((game) => game.sessionId === ACTIVE)).toBe(false);
     expect(sessions.sessions.every((game) => game.status === "finished")).toBe(true);
   });
 
@@ -493,7 +806,7 @@ describe("stopping and erasing a game", () => {
     const outcome = await settled(discardGame(backend.api, "partie-terminee"));
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(hasCode(outcome.error, "session_not_active")).toBe(true);
-    expect(useGame.getState().view?.sessionId).toBe("demo");
+    expect(useGame.getState().view?.sessionId).toBe(ACTIVE);
     expect(useGame.getState().synced).toBe(true);
   });
 
@@ -534,7 +847,7 @@ describe("stopping and erasing a game", () => {
     const stop = useGame.subscribe((state) => {
       if (state.unknown) shownMissing = true;
     });
-    const outcome = await settled(discardGame(backend.api, "demo"));
+    const outcome = await settled(discardGame(backend.api, ACTIVE));
     stop();
     expect(outcome.ok).toBe(true);
     expect(shownMissing).toBe(false);
@@ -545,7 +858,7 @@ describe("stopping and erasing a game", () => {
     const traffic = await connect(backend);
     play();
     // Another tab erases the game: this one only hears of it on its socket.
-    await settled(backend.api.discardSession("demo"));
+    await settled(backend.api.discardSession(ACTIVE));
     const state = useGame.getState();
     expect(state.unknown).toBe(true);
     expect(state.playing).toBe(false);
@@ -571,6 +884,9 @@ describe("ticks", () => {
       newBars: bars,
       newFxUsd: [1],
       newEquity: [1],
+      newOpponentEquity: [2],
+      newCards: null,
+      pause: false,
       newFills: [],
       account: view.account,
       events: [],
@@ -579,5 +895,11 @@ describe("ticks", () => {
     const next = applyTick(view, { ...tick, day: view.day + 1 });
     expect(next?.days).toHaveLength(view.days.length + 1);
     expect(next?.day).toBe(view.day + 1);
+    // The opponent's curve grows with the player's, point for point.
+    expect(next?.opponentEquityByDay).toHaveLength(view.equityByDay.length + 1);
+    expect(next?.opponentEquityByDay?.at(-1)).toBe(2);
+    // A tick that would leave the two curves out of step is refused: a snapshot is asked for instead.
+    expect(applyTick(view, { ...tick, day: view.day + 1, newOpponentEquity: null })).toBeNull();
+    expect(applyTick(view, { ...tick, day: view.day + 1, newOpponentEquity: [2, 3] })).toBeNull();
   });
 });

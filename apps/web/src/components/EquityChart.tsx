@@ -1,18 +1,27 @@
 /**
- * "Valeur du portefeuille": the value of the portfolio at the close of each played day.
+ * "Valeur du portefeuille": the value of a portfolio at the close of each played day.
  *
- * One y-axis in euros, on the left. The player's line is solid; a second series (the bot, in
- * milestone 2) is dashed, gets a legend and its own end label, so identity never depends on colour
- * alone. Text is always in the text colours; only the marks carry the series colours.
+ * One y-axis in euros, on the left. The player's line is solid and blue, the bot's dashed and
+ * orange, and the reference of the result page ("acheter et garder": the same assets bought on the
+ * first day and never touched) is dotted, in the secondary text colour: it is a yardstick, not a
+ * third player, so it takes no hue of its own and the three never depend on their colour alone.
+ * From two series on the chart has a legend, each line carries a label at its end (pushed apart,
+ * with a small connector, when they end close to each other), and the tooltip gives every value,
+ * and the gap between the player and the bot. Text is always in the text colours; only the marks
+ * carry the series colours.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
+import { spreadLabels } from "../lib/chartLabels.ts";
 import { formatDay, formatEur, formatEurWhole, formatPct } from "../lib/format.ts";
 import { Delta, cx } from "./ui.tsx";
 
 export interface EquitySeries {
-  id: "player" | "bot";
+  id: "player" | "bot" | "hold";
+  /** In the legend and the tooltip: "Toi", "Bot Équilibré", "Acheter et garder". */
   name: string;
+  /** At the end of the line, where room is short: "Bot". Defaults to `name`. */
+  shortName?: string;
   /** Value at the close of each day; index 0 is the starting point, before the first played day. */
   values: readonly number[];
 }
@@ -32,21 +41,40 @@ export interface EquityChartProps {
    * instead of a fixed one: the plot then shrinks from 168px down to 96px when the window is short.
    */
   fill?: boolean;
+  /**
+   * False when the screen shows the legend itself (`EquityLegend`), on the line of its heading.
+   * A chart with two series always has one somewhere.
+   */
+  legend?: boolean;
+  /** The line under the plot that says what the horizontal rule is. Defaults to the player's own ("ta mise de départ"). */
+  note?: string;
+  /**
+   * A day to point at from outside the chart (index of the point), as hovering it would: the
+   * result page shows the day of the bot's decision being read. The pointer on the chart wins.
+   */
+  highlight?: number | null;
   className?: string;
 }
 
 const STYLE = {
   player: { stroke: "stroke-series-player", fill: "fill-series-player", dash: undefined },
   bot: { stroke: "stroke-series-bot", fill: "fill-series-bot", dash: "6 4" },
+  // Round dots: a third pattern, told from the bot's dashes and from the solid hairlines of the grid.
+  hold: { stroke: "stroke-ink-2", fill: "fill-ink-2", dash: "0.1 6" },
 } as const;
+
+/** Drawing order, the last on top: where lines overlap, the player's is the one that shows. */
+const DRAW_ORDER: readonly EquitySeries["id"][] = ["hold", "bot", "player"];
 
 const DEFAULT_HEIGHT = 208;
 const TOP = 14;
 const BOTTOM = 26;
-/** Room on the right for the label at the end of each line ("Toi +12,4 %"). */
-const RIGHT = 92;
+/** Room on the right for the label at the end of each line ("Toi +12,4 %"): at least this much. */
+const MIN_RIGHT = 92;
 /** The x-axis always spans at least this many days, so that the first days do not stretch across the plot. */
 const MIN_SPAN = 20;
+/** Two end labels are at least this far apart: one line of 12px text and a little air. */
+const LABEL_GAP = 15;
 
 /** Rough width of a 12px label: enough to size the axis gutter. */
 function textWidth(text: string): number {
@@ -69,11 +97,45 @@ function pointLabel(labels: readonly string[] | undefined, index: number, style:
   return index === 0 ? "Départ" : `Jour ${index}`;
 }
 
-export function EquityChart({ series, labels, baseline, emptyHint, height = DEFAULT_HEIGHT, fill = false, className }: EquityChartProps) {
+/** A short stroke in the colour and the dash of a series: what ties a name to its line. */
+export function LineKey({ id, width }: { id: EquitySeries["id"]; width: number }) {
+  return (
+    <svg viewBox={`0 0 ${width} 8`} width={width} height="8" aria-hidden="true" className="flex-none">
+      <path d={`M1 4h${width - 2}`} className={STYLE[id].stroke} strokeWidth="2" strokeLinecap="round" strokeDasharray={STYLE[id].dash} fill="none" />
+    </svg>
+  );
+}
+
+/** Which line is whose. Shown by the chart above its plot, or by the screen on the line of its heading. */
+export function EquityLegend({ series, className }: { series: readonly EquitySeries[]; className?: string }) {
+  return (
+    <ul className={cx("m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-ink-2", className)} aria-label="Légende">
+      {series.map((item) => (
+        <li key={item.id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <LineKey id={item.id} width={22} />
+          {item.name}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function EquityChart({
+  series,
+  labels,
+  baseline,
+  emptyHint,
+  height = DEFAULT_HEIGHT,
+  fill = false,
+  legend = true,
+  note,
+  highlight = null,
+  className,
+}: EquityChartProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [measuredHeight, setMeasuredHeight] = useState(0);
-  const [active, setActive] = useState<number | null>(null);
+  const [hovered, setActive] = useState<number | null>(null);
   const titleId = useId();
 
   useEffect(() => {
@@ -93,7 +155,15 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
   const HEIGHT = fill && measuredHeight > 0 ? measuredHeight : height;
 
   const count = Math.max(0, ...series.map((item) => item.values.length));
-  const player = series.find((item) => item.id === "player") ?? series[0];
+  // The pointer (or the keyboard) on the chart wins over a day pointed at from outside.
+  const active = hovered ?? (highlight !== null && highlight >= 0 && highlight < count ? highlight : null);
+  // The series the summary is about: the player's, or the only one there is (the bot's, in a demonstration).
+  const lead = series.find((item) => item.id === "player") ?? series[0];
+  const player = series.find((item) => item.id === "player");
+  const bot = series.find((item) => item.id === "bot");
+  const drawn = [...series].sort((a, b) => DRAW_ORDER.indexOf(a.id) - DRAW_ORDER.indexOf(b.id));
+  // Room for the longest label at the end of a line.
+  const RIGHT = Math.max(MIN_RIGHT, ...series.map((item) => Math.ceil(textWidth(`${item.shortName ?? item.name} +00,0 %`)) + 18));
 
   const geometry = useMemo(() => {
     const plotHeight = HEIGHT - TOP - BOTTOM;
@@ -124,7 +194,7 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
     const span = Math.max(count - 1, MIN_SPAN);
     const x = (index: number): number => left + (plotWidth * index) / span;
     return { left, x, y, ticks, step: plotWidth / span };
-  }, [series, baseline, width, count, HEIGHT]);
+  }, [series, baseline, width, count, HEIGHT, RIGHT]);
 
   const { left, x, y, ticks } = geometry;
   const baselineY = y(baseline);
@@ -154,47 +224,48 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
     setActive(next);
   };
 
-  // End labels: one per series, pushed apart when the lines end close to each other.
+  // End labels: one per series. Each sits beside the end of its line; when the two lines end close
+  // to each other the labels move apart, and a short connector ties each one back to its line.
   // A series that has not moved yet (a single point) gets none: there is no line to label.
-  const endLabels = series
+  const ended = series
     .filter((item) => item.values.length > 1)
     .map((item) => {
       const value = item.values.at(-1) ?? baseline;
-      const text = `${item.name} ${formatPct((value / baseline - 1) * 100)}`;
-      return { item, text, dotX: x(item.values.length - 1), dotY: y(value), labelY: y(value) };
+      return { item, text: `${item.shortName ?? item.name} ${formatPct((value / baseline - 1) * 100)}`, dotX: x(item.values.length - 1), dotY: y(value) };
     });
-  if (endLabels.length === 2) {
-    const [first, second] = endLabels;
-    if (first && second && Math.abs(first.labelY - second.labelY) < 15) {
-      const middle = (first.labelY + second.labelY) / 2;
-      const direction = first.labelY <= second.labelY ? -1 : 1;
-      first.labelY = middle + direction * 8;
-      second.labelY = middle - direction * 8;
-    }
-  }
+  const labelYs = spreadLabels(
+    ended.map((label) => label.dotY),
+    LABEL_GAP,
+    TOP - 2,
+    HEIGHT - BOTTOM,
+  );
+  const endLabels = ended.map((label, index) => ({ ...label, labelY: labelYs[index] ?? label.dotY }));
 
+  const leadLast = lead?.values.at(-1);
   const playerLast = player?.values.at(-1);
+  const botLast = bot?.values.at(-1);
+  const others = series.filter((item) => item !== lead && item.values.length > 0);
   const summary =
-    playerLast === undefined
+    lead === undefined || leadLast === undefined
       ? "Valeur du portefeuille : aucune donnée pour l'instant."
-      : `Valeur du portefeuille : ${formatEur(playerLast)} au dernier jour joué, soit ${formatPct((playerLast / baseline - 1) * 100)} par rapport à la mise de ${formatEur(baseline)}.`;
+      : `Valeur du portefeuille${lead.id === "player" ? "" : ` (${lead.name})`} : ${formatEur(leadLast)} au dernier jour joué, soit ${formatPct((leadLast / baseline - 1) * 100)} par rapport à la somme de départ de ${formatEur(baseline)}.` +
+        others
+          .map((item) => {
+            const last = item.values.at(-1) ?? baseline;
+            return ` ${item.name} : ${formatEur(last)}, soit ${formatPct((last / baseline - 1) * 100)}.`;
+          })
+          .join("") +
+        (playerLast !== undefined && botLast !== undefined ? ` Écart entre toi et le bot : ${formatEur(playerLast - botLast, { signed: true })}.` : "");
+  const defaultNote = `Le trait horizontal est ta mise de départ (${formatEurWhole(baseline)}) : au-dessus, tu gagnes ; en dessous, tu perds.`;
 
   const flip = active !== null && x(active) > width * 0.5;
+  const activePlayer = active !== null ? player?.values[active] : undefined;
+  const activeBot = active !== null ? bot?.values[active] : undefined;
+  const activeGap = activePlayer !== undefined && activeBot !== undefined ? activePlayer - activeBot : null;
 
   return (
     <div className={cx(fill ? "pin:flex pin:min-h-0 pin:flex-1 pin:flex-col" : null, className)}>
-      {series.length >= 2 ? (
-        <ul className="mb-1.5 flex flex-none list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-ink-2">
-          {series.map((item) => (
-            <li key={item.id} className="inline-flex items-center gap-1.5">
-              <svg viewBox="0 0 22 8" width="22" height="8" aria-hidden="true">
-                <path d="M0 4h22" className={STYLE[item.id].stroke} strokeWidth="2" strokeDasharray={STYLE[item.id].dash} fill="none" />
-              </svg>
-              {item.name}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {legend && series.length >= 2 ? <EquityLegend series={series} className="mb-1.5 flex-none" /> : null}
 
       <div
         ref={wrapRef}
@@ -205,7 +276,7 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
         onPointerLeave={() => setActive(null)}
         onKeyDown={onKeyDown}
         onBlur={() => setActive(null)}
-        className={cx("relative touch-pan-y rounded-control", fill ? "h-[208px] pin:h-auto pin:min-h-24 pin:flex-[1_1_168px]" : null)}
+        className={cx("relative touch-pan-y rounded-control", fill ? "h-[208px] pin:h-auto pin:min-h-0 pin:flex-1" : null)}
         style={fill ? undefined : { height }}
       >
         <p id={titleId} className="sr-only">
@@ -228,7 +299,8 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
               {formatEurWhole(baseline)}
             </text>
 
-            {[...series].reverse().map((item) => {
+            {/* The player's line is drawn last: where lines overlap, it is the one on top. */}
+            {drawn.map((item) => {
               const style = STYLE[item.id];
               const path = item.values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)} ${y(value).toFixed(1)}`).join(" ");
               return item.values.length > 1 ? (
@@ -247,10 +319,14 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
 
             {active !== null ? <line x1={x(active)} x2={x(active)} y1={TOP} y2={HEIGHT - BOTTOM} className="stroke-ink-2/60" /> : null}
 
-            {endLabels.map(({ item, text, dotX, dotY, labelY }) => (
+            {[...endLabels]
+              .sort((a, b) => DRAW_ORDER.indexOf(a.item.id) - DRAW_ORDER.indexOf(b.item.id))
+              .map(({ item, text, dotX, dotY, labelY }) => (
               <g key={item.id}>
+                {/* A label that had to move away from the end of its line is tied back to it. */}
+                {Math.abs(labelY - dotY) > 3 ? <path d={`M${dotX + 5} ${dotY} L${dotX + 9} ${labelY}`} className="stroke-ink-2" strokeWidth="1" fill="none" /> : null}
                 <circle cx={dotX} cy={dotY} r="4" className={cx(STYLE[item.id].fill, "stroke-card")} strokeWidth="2" />
-                <text x={dotX + 10} y={labelY + 4} className={cx("num fill-ink text-xs", item.id === "player" ? "font-semibold" : "font-normal")}>
+                <text x={dotX + 12} y={labelY + 4} className={cx("num fill-ink text-xs", item === lead ? "font-semibold" : "font-normal")}>
                   {text}
                 </text>
               </g>
@@ -276,6 +352,14 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
           </svg>
         ) : null}
 
+        {/* No line yet: where the layout decides the height, the hint is written inside the empty plot
+            instead of taking a line under it. */}
+        {count <= 1 && fill ? (
+          <p className="pointer-events-none absolute right-4 top-1.5 hidden text-xs text-ink-2 pin:block" style={{ left: left + 4 }}>
+            {emptyHint}
+          </p>
+        ) : null}
+
         <div
           role="status"
           className={cx(
@@ -295,9 +379,7 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
                   const changePct = (value / baseline - 1) * 100;
                   return (
                     <li key={item.id} className="flex items-center gap-2 whitespace-nowrap">
-                      <svg viewBox="0 0 14 8" width="14" height="8" aria-hidden="true">
-                        <path d="M0 4h14" className={STYLE[item.id].stroke} strokeWidth="2" strokeDasharray={STYLE[item.id].dash} fill="none" />
-                      </svg>
+                      <LineKey id={item.id} width={14} />
                       <span className="num font-semibold text-ink">{formatEur(value)}</span>
                       <span className="text-ink-2">{item.name}</span>
                       <Delta value={changePct} digits={1} className="ml-auto pl-2">
@@ -307,15 +389,22 @@ export function EquityChart({ series, labels, baseline, emptyHint, height = DEFA
                   );
                 })}
               </ul>
+              {/* The gap is the player's value minus the bot's: positive when the player is ahead. */}
+              {activeGap !== null ? (
+                <p className="mt-1.5 flex items-center justify-between gap-3 whitespace-nowrap border-t border-line pt-1.5 text-ink-2">
+                  {activeGap < -0.005 ? "Ton retard sur le bot" : "Ton avance sur le bot"}
+                  <Delta value={activeGap}>{formatEur(activeGap, { signed: true })}</Delta>
+                </p>
+              ) : null}
             </>
           ) : null}
         </div>
       </div>
 
-      <p className="mt-1 flex-none text-xs text-ink-2">
-        {count <= 1
-          ? emptyHint
-          : `Le trait horizontal est ta mise de départ (${formatEurWhole(baseline)}) : au-dessus, tu gagnes ; en dessous, tu perds.`}
+      {/* The note never takes the curve's room where the layout decides the height: in a low window the
+          stake stays written on the axis alone, and the hint of an empty chart is inside the plot. */}
+      <p className={cx("mt-1 flex-none text-xs text-ink-2", fill ? (count > 1 ? "short:hidden" : "pin:hidden") : null)}>
+        {count <= 1 ? emptyHint : (note ?? defaultNote)}
       </p>
     </div>
   );

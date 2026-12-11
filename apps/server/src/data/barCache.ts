@@ -57,7 +57,10 @@ export type IncompleteAnswerReason =
   | "empty"
   /** A refresh came back with far fewer bars than the cache holds for the range. */
   | "shrunk"
-  /** Far fewer bars than the calendar allows between the first one returned and the end of the range. */
+  /**
+   * Far fewer bars than the calendar allows between the first one returned and the end of the range,
+   * or over the whole range when the series is known to have been listed before it.
+   */
   | "sparse";
 
 /**
@@ -131,12 +134,15 @@ export interface BarCache {
   /**
    * Finished daily bars of an instrument (or of "EURUSD=X") with from <= date <= to, ascending.
    * Fetches only the sub-ranges that were never fetched; makes no network call when there is none.
+   * A range that begins after everything the cache holds of the series is fetched from the day after
+   * the last covered day, and one that ends before everything it holds is fetched up to the day before
+   * the first covered day, so that the coverage of a series never has a hole in it (see `bridged`).
    * The day in progress on the instrument's exchange, and anything later, is never fetched nor returned.
    */
   getDailyBars(instrumentId: string, from: string, to: string, options?: GetDailyBarsOptions): Promise<DailyBar[]>;
   /** EUR per 1 USD by date, from the cached EUR/USD series (fetched like any other series). */
   getEurPerUsd(from: string, to: string): Promise<Record<string, number>>;
-  /** The sub-ranges of [from, to] a call to getDailyBars would have to fetch right now. */
+  /** The ranges a call to getDailyBars(from, to) would have to fetch right now: they can begin before `from`. */
   missingRanges(instrumentId: string, from: string, to: string): DateRange[];
 }
 
@@ -173,6 +179,7 @@ export function createBarCache(options: BarCacheOptions): BarCache {
   const selectCoverage = db.prepare(
     "SELECT from_date, to_date FROM fetch_log WHERE instrument_id = ? AND ok = 1 AND to_date >= ? AND from_date <= ?",
   );
+  const selectCoverageSpan = db.prepare("SELECT MIN(from_date) AS first, MAX(to_date) AS last FROM fetch_log WHERE instrument_id = ? AND ok = 1");
   const insertLog = db.prepare(
     `INSERT INTO fetch_log (instrument_id, provider, from_date, to_date, fetched_at, ok, bar_count, error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -279,9 +286,14 @@ export function createBarCache(options: BarCacheOptions): BarCache {
     }
 
     // Counted from the first bar returned, so that a range starting before the listing stays valid.
-    const expected = daysInRange({ from: first, to: range.to }) * EXPECTED_BARS_PER_DAY[series.provider];
+    // When the cache already holds an earlier bar, the series was listed before the range began: the
+    // whole range is counted, or an answer cut at its start (the far end of a range stretched back
+    // to the last covered day) would be believed, and the days it lacks recorded as closed days.
+    const firstStored = selectFirstBarDate.get(series.id)?.first;
+    const countedFrom = typeof firstStored === "string" && firstStored < range.from ? range.from : first;
+    const expected = daysInRange({ from: countedFrom, to: range.to }) * EXPECTED_BARS_PER_DAY[series.provider];
     if (expected >= MIN_EXPECTED_BARS_TO_JUDGE && kept.length * 2 < expected) {
-      const detail = `${kept.length} bars from ${first}, where about ${Math.round(expected)} are expected`;
+      const detail = `${kept.length} bars from ${countedFrom}, where about ${Math.round(expected)} are expected`;
       return new IncompleteAnswerError(series.id, range, "sparse", detail);
     }
     return null;
@@ -317,10 +329,34 @@ export function createBarCache(options: BarCacheOptions): BarCache {
     return result;
   }
 
+  /**
+   * The range a request makes the cache look at: the request itself, or, when it does not touch what
+   * the cache holds of the series, the request stretched until it does. A request that begins after
+   * everything covered is stretched back to the day after the last covered day; one that ends before
+   * everything covered is stretched forward to the day before the first covered day.
+   *
+   * Without this, a game played far from the last one, later or earlier, leaves a stretch of days
+   * that was never asked for between two fetched ranges. Nothing tells such a stretch from days on
+   * which the market was closed: the availability reader takes it for a suspension of the instrument,
+   * or for a hole in the EUR/USD fixings, and everything before it stops being playable. What the
+   * cache holds of a series is therefore kept in one piece, whichever way it grows.
+   */
+  function bridged(series: CachedSeries, range: DateRange): DateRange {
+    const span = selectCoverageSpan.get(series.id);
+    if (typeof span?.first !== "string" || typeof span.last !== "string") return range;
+    const next = addDays(span.last, 1);
+    if (next < range.from) return { from: next, to: range.to };
+    const previous = addDays(span.first, -1);
+    if (range.to < previous) return { from: range.from, to: previous };
+    return range;
+  }
+
   function missingRanges(instrumentId: string, from: string, to: string): DateRange[] {
     const series = resolve(instrumentId);
     const range = fetchableRange(series, from, to);
-    return range ? subtractRanges(range, coveredRanges(series, range)) : [];
+    if (!range) return [];
+    const wanted = bridged(series, range);
+    return subtractRanges(wanted, coveredRanges(series, wanted));
   }
 
   async function getDailyBars(
@@ -335,7 +371,8 @@ export function createBarCache(options: BarCacheOptions): BarCache {
     return serialized(series.id, async () => {
       const range = fetchableRange(series, from, to);
       if (range) {
-        const gaps = options.refresh ? [range] : subtractRanges(range, coveredRanges(series, range));
+        const wanted = bridged(series, range);
+        const gaps = options.refresh ? [wanted] : subtractRanges(wanted, coveredRanges(series, wanted));
         for (const gap of gaps) await fetchAndStore(series, gap);
       }
       return readBars(series, from, to);
